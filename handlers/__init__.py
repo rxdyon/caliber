@@ -1,0 +1,4 @@
+from handlers.commands import register_handlers as register_commands
+from handlers.actions import register_handlers as register_actions
+from handlers.callbacks import register_handlers as register_callbacks
+from handlers.messages import register_handlers as register_messages
