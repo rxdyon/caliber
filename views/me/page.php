@@ -13,13 +13,7 @@ $short = static function (?string $dt): string {
     $ts = strtotime((string) $dt);
     return date('Y-m-d', $ts) === date('Y-m-d') ? date('H:i', $ts) : date('d.m', $ts);
 };
-$cats = [
-    'question' => ['💬', 'Вопрос', 'Как что-то работает'],
-    'payment'  => ['💳', 'Оплата', 'Списания, возвраты, чеки'],
-    'account'  => ['🔐', 'Аккаунт', 'Вход, доступ, данные'],
-    'bug'      => ['🐞', 'Ошибка', 'Что-то сломалось'],
-    'idea'     => ['💡', 'Идея', 'Предложение или отзыв'],
-];
+$cats = array_diff_key(\Relay\Domain\Projects::categories(), ['complaint' => 1]);
 $closed = $open && !$new && $open['status'] === 'closed';
 $view = $contact && ($pick || !$tickets) ? 'chat' : 'list';
 ?><!doctype html>
@@ -36,6 +30,7 @@ $view = $contact && ($pick || !$tickets) ? 'chat' : 'list';
 <link rel="preload" href="<?= e(asset('fonts/onest-cyrillic.woff2')) ?>" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="<?= e(asset('landing.css')) ?>">
 <link rel="stylesheet" href="<?= e(asset('me.css')) ?>">
+<?= \Relay\Domain\Projects::style() ?>
 <script src="<?= e(asset('me.js')) ?>" defer></script>
 </head>
 <body class="cx" data-view="<?= $view ?>">
@@ -184,7 +179,7 @@ $view = $contact && ($pick || !$tickets) ? 'chat' : 'list';
       <?php if ($new): ?>
         <div class="cx-cats" role="radiogroup" aria-label="Тема обращения">
           <?php foreach ($cats as $k => [$ic, $label, $hint]): ?>
-            <label style="--i:<?= array_search($k, array_keys($cats), true) ?>"><input type="radio" name="category" value="<?= $k ?>"<?= $k === 'question' ? ' checked' : '' ?>><span><i aria-hidden="true"><?= $ic ?></i><b><?= $label ?></b><small><?= $hint ?></small></span></label>
+            <label style="--i:<?= array_search($k, array_keys($cats), true) ?>"><input type="radio" name="category" value="<?= $k ?>"<?= $k === 'question' ? ' checked' : '' ?>><span><i aria-hidden="true"><?= $ic ?></i><b><?= e($label) ?></b><small><?= e($hint) ?></small></span></label>
           <?php endforeach; ?>
         </div>
       <?php endif; ?>

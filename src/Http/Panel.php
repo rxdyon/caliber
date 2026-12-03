@@ -622,7 +622,7 @@ final class Panel
         'sla.minutes', 'sla.autoclose_hours', 'desk.ephemeral', 'desk.autoclean_hours',
         'legal.operator', 'legal.operator_short', 'legal.status', 'legal.inn', 'legal.email', 'legal.telegram', 'legal.site', 'legal.city',
     ];
-    private const FLAGS = ['ai.enabled' => false, 'voice.enabled' => false, 'voice.auto' => false, 'legal.consent_required' => true, 'ai.stream' => true, 'ai.proxy_all' => false, 'emoji.enabled' => true, 'cards.enabled' => true, 'telegram.private_topics' => false, 'ai.triage' => true, 'telegram.effects' => true, 'cards.animated' => true];
+    private const FLAGS = ['ai.enabled' => false, 'voice.enabled' => false, 'voice.auto' => false, 'legal.consent_required' => true, 'ai.stream' => true, 'ai.proxy_all' => false, 'emoji.enabled' => true, 'cards.enabled' => true, 'telegram.private_topics' => false, 'ai.triage' => true, 'telegram.effects' => true, 'cards.animated' => true, 'vk.gif' => false];
     private const SECRETS = ['telegram.token', 'telegram.proxy', 'vk.token', 'vk.secret', 'ai.key', 'ai.gemini_key', 'ai.gemini_relay_secret', 'ai.proxy', 'ai.giga_key', 'ai.cf_account', 'ai.cf_token', 'ai.or_key', 'voice.yandex_key', 'metrics.token'];
 
     public static function settings(): void
@@ -872,6 +872,38 @@ final class Panel
         header('Content-Type: image/jpeg');
         header('Cache-Control: private, max-age=60');
         echo \Relay\Render\Cards::bytes($spec);
+    }
+
+    // ── projects: presets of brand, scenario, templates and AI knowledge ──
+
+    public static function projects(): void
+    {
+        if (!self::guard('admin')) {
+            return;
+        }
+        $all = \Relay\Domain\Projects::all();
+        $preview = array_map(static fn($p) => \Relay\Domain\Projects::preview($p['slug']), $all);
+        self::page('projects', ['projects' => $all, 'preview' => $preview, 'current' => \Relay\Domain\Projects::slug(), 'rollback' => \Relay\Domain\Projects::canRollback()], 'Проекты');
+    }
+
+    public static function projectApply(string $slug): void
+    {
+        if (!$agent = self::guard('admin')) {
+            return;
+        }
+        if ($slug === 'rollback') {
+            $ok = \Relay\Domain\Projects::rollback($agent);
+            Response::redirect('panel/projects', $ok ? 'Прежний сценарий вернули.' : 'Резервной копии сценария нет.');
+            return;
+        }
+        $p = \Relay\Domain\Projects::get($slug);
+        $parts = array_values(array_intersect((array) ($_POST['parts'] ?? []), ['flow', 'macros', 'settings']));
+        if (!$p || !$parts) {
+            Response::redirect('panel/projects', $p ? 'Отметьте, что применить.' : 'Такого проекта нет.');
+            return;
+        }
+        $done = \Relay\Domain\Projects::apply($slug, $parts, $agent);
+        Response::redirect('panel/projects', "«{$p['name']}» применён: экранов {$done['flow']}, новых шаблонов {$done['macros']}, настроек {$done['settings']}.");
     }
 
     public static function macros(): void

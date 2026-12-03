@@ -18,6 +18,7 @@ src/Domain/        Tickets, Contacts, Agents, Invites, Delivery (outbox), StaffD
 src/Bot/           CustomerBot (channel-agnostic flow), TelegramBot, VkBot, WebChat, Texts, Keyboards
 src/AI/            Assistant (any OpenAI-compatible API)
 src/Http/          Landing, Panel, Hooks (webhooks), WebApi (site chat widget)
+projects/          presets per product: brand, bot scenario, templates, AI knowledge (hypego, relay, _template)
 views/             PHP templates (landing, panel)
 locales/           landing texts, ru / en
 migrations/        SQL, applied by bin/migrate.php
@@ -25,6 +26,10 @@ bin/               migrate, create-owner, worker (cron), set-webhook
 tests/run.php      integration tests against a real MariaDB (HTTP faked)
 deploy/            remote.sh and the nginx snippet used by GitHub Actions
 ```
+
+## Projects
+
+One engine, many products. Each `projects/<slug>/project.php` describes a project; apply it in Panel → «Проекты» (the previous scenario is kept for rollback). See [projects/README.md](projects/README.md).
 
 ## Running locally
 

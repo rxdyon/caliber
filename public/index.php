@@ -72,6 +72,8 @@ $router->post('/panel/settings/voice-test', [Panel::class, 'voiceTest']);
 $router->get('/panel/flow', [Panel::class, 'flow']);
 $router->post('/panel/flow', [Panel::class, 'flowSave']);
 $router->get('/panel/flow/card/{id}', [Panel::class, 'flowCard']);
+$router->get('/panel/projects', [Panel::class, 'projects']);
+$router->post('/panel/projects/{slug}', [Panel::class, 'projectApply']);
 $router->get('/panel/macros', [Panel::class, 'macros']);
 $router->post('/panel/macros', [Panel::class, 'macroSave']);
 $router->get('/panel/broadcast', [Panel::class, 'broadcastForm']);

@@ -26,6 +26,17 @@ final class Flow
 
     private static array $cache = [];
 
+    public static function flush(): void
+    {
+        self::$cache = [];
+    }
+
+    /** Ticket categories with the current project's names. */
+    public static function categories(): array
+    {
+        return array_map(static fn($c) => $c[1], Projects::categories());
+    }
+
     public static function root(): array
     {
         $root = DB::row("SELECT * FROM flow_nodes WHERE slug = 'root'");
@@ -114,7 +125,7 @@ final class Flow
             'title_en'  => mb_substr(trim((string) ($in['title_en'] ?? '')), 0, 80) ?: null,
             'body'      => trim((string) ($in['body'] ?? '')) ?: null,
             'body_en'   => trim((string) ($in['body_en'] ?? '')) ?: null,
-            'category'  => isset(self::CATEGORIES[$in['category'] ?? '']) ? $in['category'] : null,
+            'category'  => isset(self::categories()[$in['category'] ?? '']) ? $in['category'] : null,
             'target'    => trim((string) ($in['target'] ?? '')) ?: null,
             'tone'      => in_array($in['tone'] ?? '', self::TONES, true) ? $in['tone'] : 'violet',
             'is_active' => !empty($in['is_active']) ? 1 : 0,

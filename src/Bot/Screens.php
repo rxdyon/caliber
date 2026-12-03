@@ -190,7 +190,7 @@ final class Screens
     private static function crumbs(array $node, string $lang): string
     {
         $trail = Flow::trail($node);
-        if (count($trail) < 2) {
+        if (count($trail) < 3) { // one level deep: a lone «🏠» says nothing
             return '';
         }
         array_pop($trail);

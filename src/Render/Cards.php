@@ -182,7 +182,8 @@ final class Cards
         $hash = self::hash($spec);
         $row = self::cached($hash);
         $swap = false;
-        if (self::animated()) {
+        // VK shows a GIF as a document with a play button, not inline: a still card by default, GIF only when asked
+        if (self::animated() && Settings::bool('vk.gif', false)) {
             if (!empty($row['vk_doc'])) {
                 return $row['vk_doc'];
             }

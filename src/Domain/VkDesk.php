@@ -300,10 +300,25 @@ final class VkDesk
             return null;
         }
         $a = Agents::find((int) $ticket['assignee_id']);
-        if (!$a || empty($a['vk_id']) || \Relay\Core\Kv::get('vk.dm.off.' . $a['id'], '') !== '' || !Desk::allowed($ticket, $a, 'vk')) {
+        if (!$a || empty($a['vk_id']) || !self::dmOn($a) || !Desk::allowed($ticket, $a, 'vk')) {
             return null;
         }
+        if (self::isSelf($ticket, (int) $a['vk_id'])) {
+            return null; // the agent is the customer of this ticket: never answer himself
+        }
         return (int) $a['vk_id'];
+    }
+
+    public static function isSelf(array $ticket, int $vkId): bool
+    {
+        $c = Contacts::find((int) ($ticket['contact_id'] ?? 0));
+        return $c && $c['channel'] === 'vk' && (string) $c['external_id'] === (string) $vkId;
+    }
+
+    /** Opt-in: an agent turns the personal desk on with /desk, off with /client. */
+    public static function dmOn(array $agent): bool
+    {
+        return \Relay\Core\Kv::get('vk.dm.on.' . $agent['id'], '') !== '';
     }
 
     private static function via(int $peer, callable $fn): mixed
@@ -359,21 +374,24 @@ final class VkDesk
             return false;
         }
         $text = trim((string) ($msg['text'] ?? ''));
-        $off = 'vk.dm.off.' . $agent['id'];
+        $on = 'vk.dm.on.' . $agent['id'];
         if (preg_match('~^/(desk|пульт)$~iu', $text)) {
-            \Relay\Core\Kv::delete($off);
-            self::via($from, static fn() => self::send('🎛 Личный пульт включён: взятые вами тикеты ведутся здесь. /help — команды.'));
+            \Relay\Core\Kv::set($on, '1');
+            self::via($from, static fn() => self::send("🎛 Личный пульт включён.\nВзятые вами тикеты будут приходить сюда, ответ — просто сообщением.\n/next — взять тикет · /tickets — очередь · /client — выключить"));
             return true;
         }
-        if (\Relay\Core\Kv::get($off, '') !== '') {
-            return false; // the agent chose to talk to the bot as a customer
+        if (!self::dmOn($agent)) {
+            return false; // by default an agent talks to the bot like any customer
         }
         if (preg_match('~^/(client|клиент)$~iu', $text)) {
-            \Relay\Core\Kv::set($off, '1');
-            self::via($from, static fn() => self::send('Теперь вы пишете боту как клиент. /desk — вернуть личный пульт.'));
+            \Relay\Core\Kv::delete($on);
+            self::via($from, static fn() => self::send('Личный пульт выключен — вы пишете боту как клиент. /desk — включить снова.'));
             return true;
         }
         $ticket = self::ticketFor($msg) ?? self::focus($agent);
+        if ($ticket && self::isSelf($ticket, $from)) {
+            $ticket = null; // his own request as a customer: never echo it back as a reply
+        }
         if (!$ticket && !preg_match('~^[/!#]~u', $text)) {
             $mine = DB::all("SELECT id, public_id, subject, ai_summary FROM tickets WHERE status <> 'closed' AND assignee_id = ? ORDER BY last_message_at DESC LIMIT 5", [$agent['id']]);
             if (count($mine) === 1) {

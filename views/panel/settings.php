@@ -73,6 +73,7 @@ $stateLabel = ['ok' => 'работает', 'warn' => 'внимание', 'fail' 
       <label class="check"><input type="checkbox" name="ai_triage" <?= $values['ai.triage'] ? 'checked' : '' ?>> ИИ-разбор новых тикетов: суть, настроение, теги</label>
       <label class="check"><input type="checkbox" name="telegram_effects" <?= $values['telegram.effects'] ? 'checked' : '' ?>> Анимированные эффекты сообщений в Telegram</label>
       <label class="check"><input type="checkbox" name="cards_animated" <?= $values['cards.animated'] ? 'checked' : '' ?>> Живые карточки (анимация вместо картинки)</label>
+      <label class="check"><input type="checkbox" name="vk_gif" <?= $values['vk.gif'] ? 'checked' : '' ?>> GIF-карточки в VK (VK показывает их документом с кнопкой ▶)</label>
     </div>
     <p class="small muted">Команды в группе Telegram и беседе ВК: <code>/clean</code> — убрать служебное здесь (в теме закрытого тикета — всю тему), <code>/clean all</code> — всё по тикету, <code>/clean 30</code> — последние 30, <code>/cleanall 3d</code> — закрытые старше 3 дней и весь шум. В ВК: <code>/t ID</code> или кнопка «Вести здесь» — писать в тикет без ответов на карточку, <code>/next</code> — взять следующий.</p>
     <div class="row-gap"><button class="btn btn--ghost btn--sm" formaction="<?= e(url('panel/settings/clean')) ?>" data-confirm="Удалить из чатов команды закрытые тикеты и служебные сообщения? История остаётся в панели.">🧹 Очистить чаты сейчас</button></div>

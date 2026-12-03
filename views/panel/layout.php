@@ -11,6 +11,7 @@ $nav = [
     ['/panel/flow', 'flow', 'Сценарий', Auth::can('manager', $agent)],
     ['/panel/team', 'team', 'Команда', true],
     ['/panel/broadcast', 'send', 'Рассылка', Auth::can('manager', $agent)],
+    ['/panel/projects', 'projects', 'Проекты', Auth::can('admin', $agent)],
     ['/panel/settings', 'settings', 'Настройки', Auth::can('admin', $agent)],
     ['/panel/audit', 'log', 'Журнал', Auth::can('admin', $agent)],
 ];

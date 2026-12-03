@@ -67,7 +67,7 @@ $render = static function (array $nodes, int $depth = 0) use (&$render, $editing
       <label><span data-body-label>Текст экрана</span><textarea name="body" rows="6" data-preview-body placeholder="Можно <b>жирный</b>, <i>курсив</i>, <a href=&quot;https://…&quot;>ссылки</a>"><?= e((string) $editing['body']) ?></textarea></label>
       <details><summary class="small muted">Текст на английском</summary><textarea name="body_en" rows="4"><?= e((string) $editing['body_en']) ?></textarea></details>
       <div class="cols">
-        <label data-show="ticket">Категория тикета<select name="category"><?php foreach (Flow::CATEGORIES as $k => $l): ?><option value="<?= $k ?>" <?= $editing['category'] === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></label>
+        <label data-show="ticket">Категория тикета<select name="category"><?php foreach (Flow::categories() as $k => $l): ?><option value="<?= $k ?>" <?= $editing['category'] === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></label>
         <label data-show="link">Ссылка<input name="target" value="<?= e((string) $editing['target']) ?>" placeholder="https://"></label>
         <label data-show="action">Действие<select name="target" disabled><?php foreach (Flow::ACTIONS as $k => $l): ?><option value="<?= $k ?>" <?= $editing['target'] === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></label>
         <label>Цвет карточки<span class="tones"><?php foreach (Flow::TONES as $t): ?><label class="tone tone--<?= $t ?>"><input type="radio" name="tone" value="<?= $t ?>" <?= ($editing['tone'] ?: 'violet') === $t ? 'checked' : '' ?>><i></i></label><?php endforeach; ?></span></label>
