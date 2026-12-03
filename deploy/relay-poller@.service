@@ -12,6 +12,10 @@ WorkingDirectory=/var/www/relay
 ExecStart=/usr/bin/php8.3 -d memory_limit=256M -d opcache.enable_cli=1 /var/www/relay/bin/poller.php %i
 Restart=always
 RestartSec=2
+# long polls block in curl; an unconfirmed update is simply redelivered, so a quick kill is safe
+TimeoutStopSec=6
+KillSignal=SIGTERM
+SendSIGKILL=yes
 Nice=-2
 # hardening: the daemon only needs its own storage folder
 NoNewPrivileges=true
