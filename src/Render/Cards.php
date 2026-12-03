@@ -93,6 +93,32 @@ final class Cards
         }
     }
 
+    /**
+     * Background: renders the loops of every scenario screen ahead of time, so in Telegram even the first view
+     * is animated. Works in ~40 s slices and re-queues itself; VK keeps still cards unless «vk.gif» is on.
+     */
+    public static function warm(): int
+    {
+        if (!self::animated() || !self::enabled()) {
+            return 0;
+        }
+        $t = microtime(true);
+        $left = 0;
+        foreach (\Relay\Bot\Screens::allCards() as $spec) {
+            $hash = self::hash($spec);
+            if (is_file(self::animFile($hash)) || !empty(self::cached($hash)['tg_anim_id'])) {
+                continue;
+            }
+            if (microtime(true) - $t > 40) {
+                $left++;
+                continue;
+            }
+            Card::animate($spec, self::animFile($hash));
+        }
+        $left && \Relay\Core\Jobs::push('cards_warm', [], 5);
+        return $left;
+    }
+
     private static function animId(array $message): ?string
     {
         return isset($message['animation']['file_id']) ? (string) $message['animation']['file_id'] : (isset($message['document']['file_id']) ? (string) $message['document']['file_id'] : null);

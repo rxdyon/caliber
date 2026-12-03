@@ -6,6 +6,7 @@ namespace Relay\Bot;
 use Relay\AI\Assistant;
 use Relay\Channels\Telegram;
 use Relay\Channels\Vk;
+use Relay\Core\DB;
 use Relay\Core\Settings;
 use Relay\Domain\Contacts;
 use Relay\Domain\Flow;
@@ -163,10 +164,31 @@ final class Screens
             }
             $rows[] = $nav;
         }
-        $sub = $node['kind'] === 'menu' && !$node['parent_id']
+        return ['html' => $html, 'rows' => $rows, 'card' => self::card($node, $lang, self::subtitle($node, $lang))];
+    }
+
+    private static function subtitle(array $node, string $lang): string
+    {
+        return $node['kind'] === 'menu' && !$node['parent_id']
             ? Texts::get('flow.card_root', ['hours' => (string) Settings::get('support.hours', '')], $lang)
-            : (string) strtok(strip_tags(str_replace("\n", ' ', $body)), '.');
-        return ['html' => $html, 'rows' => $rows, 'card' => self::card($node, $lang, $sub)];
+            : (string) strtok(strip_tags(str_replace("\n", ' ', Flow::body($node, $lang))), '.');
+    }
+
+    /** Every card the scenario can show — for warming the Telegram animations ahead of the first view. */
+    public static function allCards(): array
+    {
+        $out = [];
+        foreach (DB::all("SELECT * FROM flow_nodes WHERE is_active = 1 AND kind IN ('menu', 'answer', 'ticket') ORDER BY parent_id IS NOT NULL, sort") as $n) {
+            foreach (array_filter(['ru', $n['title_en'] ? 'en' : null]) as $lang) {
+                if ($n['kind'] !== 'ticket') {
+                    $out[] = self::card($n, $lang, self::subtitle($n, $lang));
+                }
+                if ($n['kind'] !== 'menu') {
+                    $out[] = self::card($n, $lang, Texts::get('flow.card_form', [], $lang));
+                }
+            }
+        }
+        return $out;
     }
 
     public static function card(array $node, string $lang, string $subtitle = ''): array

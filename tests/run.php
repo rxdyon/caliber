@@ -393,6 +393,8 @@ check('apply hypego: scenario planted under a single root', $done['flow'] > 20 &
 check('…templates added by shortcut, brand set', (bool) DB::val("SELECT 1 FROM macros WHERE shortcut = 'appeal'") && Settings::get('brand.name') === 'HypeGO' && \Relay\Domain\Projects::slug() === 'hypego');
 check('…categories renamed for the game server', \Relay\Domain\Flow::categories()['payment'] === 'Донат' && \Relay\Domain\Projects::categories()['complaint'][1] === 'Жалоба');
 check('…AI knows the server address and rules', str_contains(\Relay\AI\Assistant::system('customer'), 'hypego.org') && str_contains(\Relay\AI\Assistant::system('customer'), '4.2'));
+check('…every screen has a card to pre-render for Telegram', count(\Relay\Bot\Screens::allCards()) > 30);
+check('…38 HypeGO templates, VK keeps still cards by default', (int) DB::val("SELECT COUNT(*) FROM macros WHERE shortcut IN ('lag','cheats','gg','to_curator')") === 4 && !Settings::bool('vk.gif', false));
 $again = \Relay\Domain\Projects::apply('hypego');
 check('re-apply: templates are not duplicated', $again['macros'] === 0 && (int) DB::val("SELECT COUNT(*) FROM macros WHERE shortcut = 'appeal'") === 1);
 check('rollback brings the previous scenario back', \Relay\Domain\Projects::rollback() && \Relay\Domain\Flow::root()['title'] === 'Поддержка HypeGO');

@@ -38,6 +38,9 @@ $task('autoclose', static fn() => Sla::autoClose());
 if (Kv::once('staff_refresh', 600)) {
     $task('staff', static fn() => StaffDesk::refresh());
 }
+if (Kv::once('cards_warm', 3600)) {
+    \Relay\Core\Jobs::push('cards_warm', [], 1); // Telegram loops for every screen, rendered once
+}
 if (Kv::once('kv_gc', 3600)) {
     // VK card → GIF swap markers live a day (VK lets bots edit messages for 24 h only)
     \Relay\Core\DB::q("DELETE FROM kv WHERE k LIKE 'vk.card.%' AND updated_at < NOW() - INTERVAL 1 DAY");

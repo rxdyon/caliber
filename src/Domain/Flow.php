@@ -136,6 +136,7 @@ final class Flow
         if ($data['kind'] === 'answer' && $data['body']) {
             \Relay\Core\Jobs::push('voice_warm', [], 2);
         }
+        \Relay\Core\Jobs::push('cards_warm', [], 3); // the new card is animated before anyone opens it
         if ($id) {
             $sets = implode(', ', array_map(static fn($k) => "$k = ?", array_keys($data)));
             DB::q("UPDATE flow_nodes SET $sets WHERE id = ?", [...array_values($data), $id]);

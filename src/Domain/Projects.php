@@ -173,6 +173,7 @@ final class Projects
         self::$current = [];
         Flow::flush();
         \Relay\Core\Jobs::push('voice_warm', [], 2);
+        \Relay\Core\Jobs::push('cards_warm', [], 3);
         Audit::log($by ? (int) $by['id'] : null, 'project.apply', $slug . ' ' . json_encode($done));
         return $done;
     }

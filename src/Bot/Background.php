@@ -60,6 +60,8 @@ final class Background
 
         Jobs::on('vk_gif', static fn(array $p) => \Relay\Render\Cards::vkGif($p));
 
+        Jobs::on('cards_warm', static fn() => \Relay\Render\Cards::warm());
+
         Jobs::on('card_anim', static function (array $p): void {
             \Relay\Render\Cards::renderAnim((array) $p['spec']);
         });
