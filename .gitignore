@@ -1,0 +1,6 @@
+config.php
+storage/*
+!storage/.gitkeep
+REVISION
+.DS_Store
+*.log

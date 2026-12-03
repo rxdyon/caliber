@@ -1,0 +1,56 @@
+name: Relay
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency: { group: relay-deploy, cancel-in-progress: false }
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: relay_test
+          MARIADB_USER: relay
+          MARIADB_PASSWORD: devpass
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with: { php-version: '8.3', extensions: 'pdo_mysql, curl, mbstring', coverage: none }
+      - name: Lint
+        run: |
+          find . -name '*.php' -print0 | xargs -0 -n1 -P4 php -l > /tmp/lint.txt 2>&1 || { grep -v '^No syntax errors' /tmp/lint.txt; exit 1; }
+          bash -n deploy/remote.sh
+      - name: Integration tests
+        env: { RELAY_CONFIG: tests/config.php, DB_HOST: 127.0.0.1 }
+        run: php tests/run.php
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload to the VDS and verify
+        env:
+          SSHPASS: ${{ secrets.VDS_PASSWORD }}
+          HOST: ${{ secrets.VDS_HOST }}
+          USER_: ${{ secrets.VDS_USER }}
+        run: |
+          sudo apt-get install -y -qq sshpass rsync >/dev/null
+          echo "${GITHUB_SHA::7}" > REVISION
+          SSH="ssh -o StrictHostKeyChecking=no -o ConnectTimeout=20"
+          DEST=/opt/relay-src
+          sshpass -e rsync -az --delete -e "$SSH" \
+            --exclude .git --exclude 'storage/' --exclude 'config.php' ./ "$USER_@$HOST:$DEST/"
+          sshpass -e $SSH "$USER_@$HOST" "bash $DEST/deploy/remote.sh"

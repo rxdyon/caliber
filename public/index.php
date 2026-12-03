@@ -1,0 +1,58 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__) . '/src/bootstrap.php';
+
+use Relay\Core\Config;
+use Relay\Core\Router;
+use Relay\Http\Hooks;
+use Relay\Http\Landing;
+use Relay\Http\Panel;
+use Relay\Http\WebApi;
+
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: strict-origin-when-cross-origin');
+header('X-Frame-Options: DENY');
+
+$router = new Router();
+
+$router->get('/', [Landing::class, 'home']);
+$router->get('/api/health', [Landing::class, 'health']);
+$router->post('/api/chat', [WebApi::class, 'send']);
+$router->get('/api/chat', [WebApi::class, 'poll']);
+
+$router->post('/hooks/telegram', [Hooks::class, 'telegram']);
+$router->post('/hooks/vk', [Hooks::class, 'vk']);
+
+$router->get('/panel/login', [Panel::class, 'loginForm']);
+$router->post('/panel/login', [Panel::class, 'login']);
+$router->post('/panel/logout', [Panel::class, 'logout']);
+$router->get('/panel/setup/{token}', [Panel::class, 'setupForm']);
+$router->post('/panel/setup/{token}', [Panel::class, 'setup']);
+$router->get('/panel/join/{token}', [Panel::class, 'joinForm']);
+$router->post('/panel/join/{token}', [Panel::class, 'join']);
+
+$router->get('/panel', [Panel::class, 'dashboard']);
+$router->get('/panel/tickets', [Panel::class, 'tickets']);
+$router->get('/panel/tickets/{id}', [Panel::class, 'ticket']);
+$router->get('/panel/tickets/{id}/poll', [Panel::class, 'ticketPoll']);
+$router->post('/panel/tickets/{id}/{action}', [Panel::class, 'ticketAction']);
+$router->get('/panel/team', [Panel::class, 'team']);
+$router->post('/panel/team/invite', [Panel::class, 'teamInvite']);
+$router->post('/panel/team/profile', [Panel::class, 'profile']);
+$router->post('/panel/team/{id}', [Panel::class, 'teamUpdate']);
+$router->get('/panel/settings', [Panel::class, 'settings']);
+$router->post('/panel/settings', [Panel::class, 'settingsSave']);
+$router->post('/panel/settings/telegram', [Panel::class, 'telegramConnect']);
+$router->post('/panel/macros', [Panel::class, 'macroSave']);
+$router->get('/panel/broadcast', [Panel::class, 'broadcastForm']);
+$router->post('/panel/broadcast', [Panel::class, 'broadcast']);
+$router->get('/panel/audit', [Panel::class, 'audit']);
+
+// Strip the base path (/relay when hosted in a subfolder) before routing.
+$path = (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+$base = rtrim(Config::path(''), '/');
+if ($base !== '' && str_starts_with($path, $base)) {
+    $path = substr($path, strlen($base)) ?: '/';
+}
+$router->dispatch($_SERVER['REQUEST_METHOD'] ?? 'GET', $path);

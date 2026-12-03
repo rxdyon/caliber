@@ -1,0 +1,182 @@
+<?php
+declare(strict_types=1);
+
+namespace Relay\Domain;
+
+use Relay\Bot\Texts;
+use Relay\Channels\Telegram;
+use Relay\Channels\Vk;
+use Relay\Core\DB;
+
+final class Tickets
+{
+    public const CATEGORIES = ['question', 'bug', 'complaint', 'ai'];
+
+    public static function find(int $id): ?array
+    {
+        return DB::row('SELECT * FROM tickets WHERE id = ?', [$id]);
+    }
+
+    public static function findByPublicId(string $publicId): ?array
+    {
+        return DB::row('SELECT * FROM tickets WHERE public_id = ?', [strtoupper($publicId)]);
+    }
+
+    /** The latest ticket of the contact that is not closed. */
+    public static function activeFor(int $contactId): ?array
+    {
+        return DB::row("SELECT * FROM tickets WHERE contact_id = ? AND status <> 'closed' ORDER BY id DESC LIMIT 1", [$contactId]);
+    }
+
+    public static function create(array $contact, string $category, string $firstMessage, string $via, ?array $attachments = null): array
+    {
+        $category = in_array($category, self::CATEGORIES, true) ? $category : 'question';
+        $id = DB::tx(static function () use ($contact, $category, $firstMessage, $via, $attachments) {
+            $id = DB::insert('tickets', [
+                'public_id'  => self::newPublicId(),
+                'contact_id' => $contact['id'],
+                'category'   => $category,
+                'priority'   => $category === 'complaint' ? 1 : 0,
+                'subject'    => self::subjectFrom($firstMessage),
+            ]);
+            self::insertMessage($id, 'contact', $firstMessage, $via, null, $attachments);
+            return $id;
+        });
+        $ticket = self::find($id);
+        StaffDesk::announce($ticket, $contact, $firstMessage, true);
+        return $ticket;
+    }
+
+    /** A new customer message on an existing ticket. Reopens closed or pending tickets. */
+    public static function addCustomerMessage(array $ticket, array $contact, string $text, string $via, ?array $attachments = null): array
+    {
+        self::insertMessage((int) $ticket['id'], 'contact', $text, $via, null, $attachments);
+        if ($ticket['status'] !== 'open') {
+            DB::q("UPDATE tickets SET status = 'open', closed_at = NULL WHERE id = ?", [$ticket['id']]);
+            $ticket['status'] = 'open';
+        }
+        StaffDesk::announce($ticket, $contact, $text, false);
+        return $ticket;
+    }
+
+    /**
+     * Agent reply from the panel or the staff chat. Internal notes are stored but never delivered.
+     * Returns the message id.
+     */
+    public static function reply(array $ticket, array $agent, string $text, string $via, bool $internal = false): int
+    {
+        $text = trim($text);
+        $contact = Contacts::find((int) $ticket['contact_id']);
+        $messageId = self::insertMessage((int) $ticket['id'], 'agent', $text, $via, (int) $agent['id'], null, $internal);
+        if ($internal) {
+            if ($via === 'panel') {
+                StaffDesk::mirror($ticket, '📝 <b>' . Telegram::escape($agent['name']) . '</b> (заметка): ' . Telegram::escape($text));
+            }
+            return $messageId;
+        }
+
+        DB::q(
+            "UPDATE tickets SET status = 'pending', first_reply_at = COALESCE(first_reply_at, NOW()),
+                    assignee_id = COALESCE(assignee_id, ?) WHERE id = ?",
+            [$agent['id'], $ticket['id']]
+        );
+        $html = Texts::get('reply.prefix', ['agent' => Telegram::escape($agent['name'])], $contact['lang'])
+            . "\n" . Telegram::escape($text);
+        $delivered = Delivery::toContact($contact, $html, [], $messageId);
+        if (!$delivered) {
+            DB::q('UPDATE messages SET delivered = 0 WHERE id = ?', [$messageId]);
+        }
+        if ($via === 'panel') {
+            StaffDesk::mirror($ticket, '↩️ <b>' . Telegram::escape($agent['name']) . '</b>: ' . Telegram::escape($text));
+        }
+        return $messageId;
+    }
+
+    public static function close(array $ticket, ?array $agent, bool $notify = true): void
+    {
+        if ($ticket['status'] === 'closed') {
+            return;
+        }
+        DB::q("UPDATE tickets SET status = 'closed', closed_at = NOW() WHERE id = ?", [$ticket['id']]);
+        self::insertMessage((int) $ticket['id'], 'system', 'Тикет закрыт' . ($agent ? ' · ' . $agent['name'] : ''), 'system', $agent['id'] ?? null);
+        $contact = Contacts::find((int) $ticket['contact_id']);
+        if ($notify && $contact) {
+            Delivery::toContact($contact, Texts::get('ticket.closed', ['id' => $ticket['public_id']], $contact['lang']), self::ratingButtons($ticket, $contact));
+        }
+        StaffDesk::closed($ticket, $agent);
+    }
+
+    public static function assign(array $ticket, array $agent): void
+    {
+        DB::q('UPDATE tickets SET assignee_id = ? WHERE id = ?', [$agent['id'], $ticket['id']]);
+    }
+
+    public static function rate(array $ticket, int $score): bool
+    {
+        if ($score < 1 || $score > 5 || $ticket['status'] !== 'closed') {
+            return false;
+        }
+        return DB::q('UPDATE tickets SET rating = ? WHERE id = ? AND rating IS NULL', [$score, $ticket['id']])->rowCount() > 0;
+    }
+
+    public static function messages(int $ticketId, int $afterId = 0): array
+    {
+        return DB::all(
+            'SELECT m.*, a.name AS agent_name FROM messages m LEFT JOIN agents a ON a.id = m.agent_id
+             WHERE m.ticket_id = ? AND m.id > ? ORDER BY m.id',
+            [$ticketId, $afterId]
+        );
+    }
+
+    public static function insertMessage(int $ticketId, string $author, string $body, string $via, ?int $agentId = null, ?array $attachments = null, bool $internal = false): int
+    {
+        $id = DB::insert('messages', [
+            'ticket_id'   => $ticketId,
+            'author'      => $author,
+            'agent_id'    => $agentId,
+            'body'        => mb_substr($body, 0, 8000),
+            'via'         => $via,
+            'attachments' => $attachments ? json_encode($attachments, JSON_UNESCAPED_UNICODE) : null,
+            'is_internal' => $internal ? 1 : 0,
+        ]);
+        DB::q('UPDATE tickets SET last_message_at = NOW() WHERE id = ?', [$ticketId]);
+        return $id;
+    }
+
+    public static function ratingButtons(array $ticket, array $contact): array
+    {
+        $stars = ['1' => '😞', '2' => '😕', '3' => '😐', '4' => '🙂', '5' => '🤩'];
+        return match ($contact['channel']) {
+            'telegram' => ['telegram' => Telegram::inlineKeyboard([array_map(
+                static fn($n, $e) => ['text' => $e, 'callback_data' => "rate:{$ticket['id']}:{$n}"],
+                array_keys($stars), $stars
+            )])],
+            'vk' => ['vk' => [
+                'inline'  => true,
+                'buttons' => [array_map(static fn($n, $e) => [
+                    'action' => ['type' => 'text', 'label' => $e, 'payload' => json_encode(['rate' => (int) $ticket['id'], 'score' => (int) $n])],
+                    'color'  => 'secondary',
+                ], array_keys($stars), $stars)],
+            ]],
+            default => [],
+        };
+    }
+
+    private static function newPublicId(): string
+    {
+        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I to avoid confusion
+        do {
+            $id = '';
+            for ($i = 0; $i < 6; $i++) {
+                $id .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+            }
+        } while (DB::val('SELECT 1 FROM tickets WHERE public_id = ?', [$id]));
+        return $id;
+    }
+
+    private static function subjectFrom(string $text): string
+    {
+        $line = trim(strtok(trim($text), "\n") ?: '');
+        return mb_strlen($line) > 80 ? mb_substr($line, 0, 79) . '…' : $line;
+    }
+}
