@@ -118,7 +118,7 @@ if [ "$INCLUDED" = 1 ]; then
   curl -s --resolve rxdyon.tech:443:127.0.0.1 https://rxdyon.tech/relay/api/health | grep -q '"ok":true' || FAIL=1
 else
   echo "rxdyon.tech does not include the snippet yet (vds-sites deploy adds it) — checking via PHP CLI"
-  (cd "$APP/public" && REQUEST_URI=/relay/api/health REQUEST_METHOD=GET sudo -u www-data $PHP index.php | grep -q '"ok":true') || FAIL=1
+  (cd "$APP/public" && sudo -u www-data env REQUEST_URI=/relay/api/health REQUEST_METHOD=GET $PHP index.php | grep -q '"ok":true') || FAIL=1
 fi
 
 if [ "$FAIL" = 1 ]; then
