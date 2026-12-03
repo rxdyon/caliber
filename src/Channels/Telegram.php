@@ -47,8 +47,20 @@ final class Telegram
         if ($token === '') {
             return null;
         }
+        $orig = $params;
+        $params = Emoji::apply($method, $params);
         $res = Http::postJson(self::base() . "/bot{$token}/{$method}", $params, [], $timeout, self::opt());
         $json = $res['json'] ?? null;
+        if (!($json['ok'] ?? false) && $params !== $orig && Emoji::failed((string) ($json['description'] ?? ''), $orig['chat_id'] ?? null)) {
+            $params = Emoji::apply($method, $orig); // icons are off now; colours stay
+            $res = Http::postJson(self::base() . "/bot{$token}/{$method}", $params, [], $timeout, self::opt());
+            $json = $res['json'] ?? null;
+            if (!($json['ok'] ?? false) && $params !== $orig) {
+                Settings::set('emoji.style', '0');
+                $res = Http::postJson(self::base() . "/bot{$token}/{$method}", $orig, [], $timeout, self::opt());
+                $json = $res['json'] ?? null;
+            }
+        }
         if (!($json['ok'] ?? false)) {
             if ($method !== 'getUpdates' || ($json['error_code'] ?? 0) !== 409) {
                 Log::error("telegram.$method: " . ($json['description'] ?? ($res['error'] ?: 'HTTP ' . $res['code'])));

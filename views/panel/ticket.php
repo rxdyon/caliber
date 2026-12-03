@@ -6,6 +6,10 @@ $statusLabel = ['open' => 'Открыт', 'pending' => 'Ждёт клиента'
 $channelLabel = ['telegram' => 'Telegram', 'vk' => 'ВКонтакте', 'web' => 'Сайт'];
 $action = static fn(string $a) => url('panel/tickets/' . $ticket['id'] . '/' . $a);
 $lastId = $messages ? (int) end($messages)['id'] : 0;
+$owner = \Relay\Domain\Tickets::lockedBy($ticket, $agent);
+$lead = $ticket['assignee_id'] ? \Relay\Domain\Agents::find((int) $ticket['assignee_id']) : null;
+$senior = \Relay\Domain\Agents::isSenior($agent);
+$desks = \Relay\Domain\Desk::targets($ticket, $contact);
 ?>
 <header class="head">
   <a class="back" href="<?= e(url('panel/tickets')) ?>">←</a>
@@ -14,7 +18,10 @@ $lastId = $messages ? (int) end($messages)['id'] : 0;
     <?php if ($ticket['status'] === 'closed'): ?>
       <form method="post" action="<?= e($action('reopen')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="btn btn--ghost">Открыть снова</button></form>
     <?php else: ?>
-      <form method="post" action="<?= e($action('close')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="btn btn--ghost">✓ Закрыть</button></form>
+      <?php if (!$lead || ($senior && (int) $lead['id'] !== (int) $agent['id'])): ?>
+        <form method="post" action="<?= e($action('take')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="btn btn--primary"><?= $lead ? '🛡 Перехватить' : '🙋 Взять' ?></button></form>
+      <?php endif; ?>
+      <?php if (!$owner): ?><form method="post" action="<?= e($action('close')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="btn btn--ghost">✓ Закрыть</button></form><?php endif; ?>
     <?php endif; ?>
   </div>
 </header>
@@ -23,18 +30,26 @@ $lastId = $messages ? (int) end($messages)['id'] : 0;
     <div class="thread" data-thread data-poll="<?= e(url('panel/tickets/' . $ticket['id'] . '/poll')) ?>" data-last="<?= $lastId ?>">
       <?php foreach ($messages as $m) { echo \Relay\Core\View::render('panel/_message', ['m' => $m]); } ?>
     </div>
-    <form class="composer" method="post" action="<?= e($action('reply')) ?>" data-composer>
+    <?php if ($lead && $ticket['status'] !== 'closed'): ?>
+      <div class="lockbar<?= $owner ? ' lockbar--locked' : '' ?>">
+        <img src="<?= e(\Relay\Domain\Agents::avatarUrl($lead)) ?>" alt="" width="28" height="28">
+        <span><?= $owner ? '🔒 Ведёт <b>' . e(\Relay\Domain\Agents::publicName($lead)) . '</b> — отвечать может только он(а) или старший. Заметки доступны.' : ((int) $lead['id'] === (int) $agent['id'] ? 'Тикет ведёте <b>вы</b> — коллеги не смогут ответить клиенту.' : 'Ведёт <b>' . e(\Relay\Domain\Agents::publicName($lead)) . '</b> · вы старший и можете вмешаться.') ?></span>
+      </div>
+    <?php endif; ?>
+    <form class="composer<?= $owner ? ' composer--note' : '' ?>" method="post" action="<?= e($action('reply')) ?>" data-composer<?= $owner ? ' data-locked' : '' ?>>
       <input type="hidden" name="_csrf" value="<?= e($csrf) ?>">
       <input type="hidden" name="macro_id" value="" data-macro-id>
       <div class="composer__tools">
         <?php if ($macros): ?><button type="button" class="btn btn--ghost btn--sm" data-macros-open>▤ Шаблоны</button><?php endif; ?>
         <?php if ($aiReady): ?><button type="button" class="btn btn--ghost btn--sm" data-draft="<?= e($action('draft')) ?>">✨ Черновик ИИ</button><?php endif; ?>
-        <label class="check"><input type="checkbox" name="internal" data-internal> Заметка (клиент не увидит)</label>
+        <label class="check"><input type="checkbox" name="internal" data-internal<?= $owner ? ' checked disabled' : '' ?>> Заметка (клиент не увидит)</label>
+        <?php if ($owner): ?><input type="hidden" name="internal" value="1"><?php endif; ?>
+        <span class="desks" title="Куда приходят сообщения тикета"><?php foreach ($desks as $d): ?><i class="desk desk--<?= $d ?>"><?= $d === 'tg' ? 'группа TG' : 'беседа VK' ?></i><?php endforeach; ?></span>
       </div>
       <textarea name="text" rows="3" placeholder="Ответ клиенту <?= e(['telegram' => 'в Telegram', 'vk' => 'во ВКонтакте', 'web' => 'в чат на сайте'][$contact['channel']]) ?>… (Ctrl+Enter — отправить)" required data-reply></textarea>
       <div class="composer__send">
-        <button class="btn btn--ghost" name="close" value="1">Ответить и закрыть</button>
-        <button class="btn btn--primary">Отправить</button>
+        <?php if (!$owner): ?><button class="btn btn--ghost" name="close" value="1">Ответить и закрыть</button><?php endif; ?>
+        <button class="btn btn--primary"><?= $owner ? 'Оставить заметку' : 'Отправить' ?></button>
       </div>
     </form>
   </section>
@@ -43,7 +58,8 @@ $lastId = $messages ? (int) end($messages)['id'] : 0;
       <div class="contact"><span class="ava ava--lg ch-bg--<?= e($contact['channel']) ?>"><?= e(mb_substr($contact['name'], 0, 1)) ?></span><div><b><?= e($contact['name']) ?></b><small><?= e($channelLabel[$contact['channel']]) ?><?= $contact['username'] ? ' · @' . e($contact['username']) : '' ?></small></div></div>
       <?php if ($url = Contacts::profileUrl($contact)): ?><a class="small" href="<?= e($url) ?>" target="_blank" rel="noopener">Профиль ↗</a><?php endif; ?>
       <dl class="facts">
-        <dt>Категория</dt><dd><?= e(['question' => 'Вопрос', 'bug' => 'Ошибка', 'complaint' => 'Жалоба', 'ai' => 'После ИИ'][$ticket['category']]) ?></dd>
+        <dt>Категория</dt><dd><?= e(\Relay\Bot\Texts::get('category.' . $ticket['category'])) ?></dd>
+        <?php if (!empty($ticket['flow_path'])): ?><dt>Сценарий</dt><dd><?= e($ticket['flow_path']) ?></dd><?php endif; ?>
         <dt>Создан</dt><dd><?= e(date('d.m.Y H:i', strtotime($ticket['created_at']))) ?></dd>
         <dt>Первый ответ</dt><dd><?= $ticket['first_reply_at'] ? e(human_minutes((strtotime($ticket['first_reply_at']) - strtotime($ticket['created_at'])) / 60)) : '—' ?></dd>
         <dt>Оценка</dt><dd><?= $ticket['rating'] ? str_repeat('★', (int) $ticket['rating']) : '—' ?></dd>
@@ -52,7 +68,7 @@ $lastId = $messages ? (int) end($messages)['id'] : 0;
       </dl>
       <form method="post" action="<?= e($action('assign')) ?>" class="inline-form" data-autosubmit>
         <input type="hidden" name="_csrf" value="<?= e($csrf) ?>">
-        <label>Исполнитель<select name="agent_id"><option value="">—</option><?php foreach ($agents as $a): ?><option value="<?= (int) $a['id'] ?>" <?= (int) $ticket['assignee_id'] === (int) $a['id'] ? 'selected' : '' ?>><?= e($a['name']) ?></option><?php endforeach; ?></select></label>
+        <label>Исполнитель<select name="agent_id"<?= !$senior && $lead && (int) $lead['id'] !== (int) $agent['id'] ? ' disabled' : '' ?>><option value="">— свободен</option><?php foreach ($agents as $a): ?><option value="<?= (int) $a['id'] ?>" <?= (int) $ticket['assignee_id'] === (int) $a['id'] ? 'selected' : '' ?>><?= e($a['name']) ?></option><?php endforeach; ?></select></label>
       </form>
       <form method="post" action="<?= e($action('priority')) ?>" class="inline-form" data-autosubmit>
         <input type="hidden" name="_csrf" value="<?= e($csrf) ?>">

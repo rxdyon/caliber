@@ -13,12 +13,11 @@ final class Keyboards
     public static function main(array $contact): array
     {
         $l = $contact['lang'];
-        $rows = [[['support', 'primary']]];
+        // the scenario lives in the menu screen; the persistent keyboard keeps only the shortcuts
+        $rows = [[['menu', 'primary'], ['support', 'positive']], [['tickets', 'secondary']]];
         if (Assistant::enabled()) {
-            $rows[0][] = ['ai', 'secondary'];
+            $rows[1][] = ['ai', 'secondary'];
         }
-        $rows[] = [['bug', 'secondary'], ['complaint', 'secondary']];
-        $rows[] = [['tickets', 'secondary'], ['lang', 'secondary']];
         return self::build($contact, $rows);
     }
 

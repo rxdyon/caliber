@@ -56,7 +56,7 @@ final class Http
 
     /**
      * @param string|array|null $body
-     * @param array{proxy?: string, connect?: int} $opt
+     * @param array{proxy?: string, connect?: int, insecure?: bool, write?: callable, stall?: int} $opt
      */
     public static function send(string $method, string $url, string|array|null $body, array $headers = [], int $timeout = 15, array $opt = []): array
     {
@@ -93,6 +93,17 @@ final class Http
         ]);
         if (!empty($opt['proxy'])) {
             curl_setopt($ch, CURLOPT_PROXY, $opt['proxy']);
+        }
+        if (!empty($opt['insecure'])) { // GigaChat uses the Russian Ministry CA, which is not in the default bundle
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+        }
+        if (isset($opt['write']) && is_callable($opt['write'])) {
+            curl_setopt($ch, CURLOPT_WRITEFUNCTION, $opt['write']);
+        }
+        if (!empty($opt['stall'])) { // give up when no byte arrived for N seconds
+            curl_setopt($ch, CURLOPT_LOW_SPEED_LIMIT, 1);
+            curl_setopt($ch, CURLOPT_LOW_SPEED_TIME, (int) $opt['stall']);
         }
         if ($method === 'GET') {
             curl_setopt($ch, CURLOPT_HTTPGET, true);

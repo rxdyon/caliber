@@ -1,6 +1,6 @@
 <?php /** @var array $m */
 $cls = $m['is_internal'] ? 'note' : ($m['author'] === 'contact' ? 'in' : ($m['author'] === 'system' ? 'sys' : 'out'));
-$via = ['telegram' => 'Telegram', 'vk' => 'VK', 'web' => 'сайт', 'panel' => 'панель', 'staff_chat' => 'группа', 'system' => ''][$m['via']] ?? '';
+$via = ['telegram' => 'Telegram', 'vk' => 'VK', 'web' => 'сайт', 'panel' => 'панель', 'staff_chat' => 'группа TG', 'staff_vk' => 'беседа VK', 'system' => ''][$m['via']] ?? '';
 $files = $m['attachments'] ? (json_decode($m['attachments'], true) ?: []) : [];
 $icons = ['photo' => '🖼', 'document' => '📄', 'video' => '🎬', 'voice' => '🎙', 'audio' => '🎵', 'video_note' => '⏺', 'sticker' => '✦', 'animation' => '🎞', 'doc' => '📄', 'audio_message' => '🎙'];
 ?>

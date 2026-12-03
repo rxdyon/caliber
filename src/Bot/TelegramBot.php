@@ -12,6 +12,7 @@ use Relay\Core\DB;
 use Relay\Core\Settings;
 use Relay\Domain\Agents;
 use Relay\Domain\Contacts;
+use Relay\Domain\Desk;
 use Relay\Core\Jobs;
 use Relay\Domain\Invites;
 use Relay\Domain\Macros;
@@ -73,6 +74,11 @@ final class TelegramBot
         }
 
         $contact = Contacts::resolve('telegram', (string) $from['id'], trim(($from['first_name'] ?? '') . ' ' . ($from['last_name'] ?? '')), $from['username'] ?? null, $from['language_code'] ?? null);
+        // Website sign-in: t.me/<bot>?start=login_<token>
+        if (preg_match('~^/start login_([a-f0-9]{32})$~', $text, $mm)) {
+            \Relay\Domain\CustomerAuth::ask($contact, $mm[1]);
+            return;
+        }
         $attachments = self::attachments($m);
         if ($text === '' && !$attachments) {
             Telegram::send($from['id'], Texts::get('unsupported', [], $contact['lang']));
@@ -151,6 +157,13 @@ final class TelegramBot
         if (!$ticket || ($text === '' && !$media)) {
             return;
         }
+        $internal = str_starts_with($text, '//');
+        // Ownership lock: a taken ticket is answered only by its assignee (seniors may step in). Notes are open to all.
+        if (!$internal && !preg_match('~^!$~', $text) && ($owner = Tickets::lockedBy($ticket, $agent))) {
+            self::react($m, '🙈');
+            self::replyTo($m, '🔒 ' . Telegram::escape(Tickets::lockText($ticket, $owner)));
+            return;
+        }
         // Templates: "!refund" sends the template, "!" lists them.
         if (preg_match('~^!([\wа-яё\-]*)$~u', $text, $mm)) {
             $macro = $mm[1] !== '' ? Macros::byShortcut($mm[1]) : null;
@@ -162,7 +175,6 @@ final class TelegramBot
             self::react($m, '👌');
             return;
         }
-        $internal = str_starts_with($text, '//');
         $body = $internal ? ltrim(substr($text, 2)) : $text;
         Tickets::reply($ticket, $agent, $body, 'staff_chat', $internal, $internal ? null : $media);
         if (!$internal) {
@@ -233,6 +245,10 @@ final class TelegramBot
                 $ticket = StaffDesk::ticketFor($m) ?? ($args !== '' ? Tickets::findByPublicId(ltrim($args, '#')) : null);
                 if (!$ticket) {
                     self::replyTo($m, 'Укажите тикет: /close ABC123 или ответьте этой командой в теме тикета.');
+                    return;
+                }
+                if ($owner = Tickets::lockedBy($ticket, $agent)) {
+                    self::replyTo($m, '🔒 ' . Telegram::escape(Tickets::lockText($ticket, $owner)));
                     return;
                 }
                 Tickets::close($ticket, $agent);
@@ -323,7 +339,24 @@ final class TelegramBot
             return;
         }
 
-        if (!preg_match('/^(take|close|draft):(\d+)$/', $data, $mm)) {
+        if (preg_match('/^login:([a-f0-9]{32}):([01])$/', $data, $lm)) {
+            $contact = Contacts::resolve('telegram', (string) $from['id'], trim(($from['first_name'] ?? '') . ' ' . ($from['last_name'] ?? '')), $from['username'] ?? null, $from['language_code'] ?? null);
+            if (isset($q['message'])) {
+                Telegram::call('editMessageReplyMarkup', ['chat_id' => $q['message']['chat']['id'], 'message_id' => $q['message']['message_id'], 'reply_markup' => ['inline_keyboard' => []]]);
+            }
+            $answer(mb_substr(\Relay\Domain\CustomerAuth::decide($contact, $lm[1], $lm[2] === '1'), 0, 190));
+            return;
+        }
+        if (str_starts_with($data, 'f:')) {
+            $contact = Contacts::resolve('telegram', (string) $from['id'], trim(($from['first_name'] ?? '') . ' ' . ($from['last_name'] ?? '')), $from['username'] ?? null, $from['language_code'] ?? null);
+            $answer(Screens::press($contact, $data, isset($q['message']) ? (int) $q['message']['message_id'] : null));
+            return;
+        }
+        if (preg_match('/^info:(\d+)$/', $data)) {
+            $answer('Тикет закрыт');
+            return;
+        }
+        if (!preg_match('/^(take|grab|close|draft):(\d+)$/', $data, $mm)) {
             $answer();
             return;
         }
@@ -335,19 +368,41 @@ final class TelegramBot
         }
         switch ($mm[1]) {
             case 'take':
-                Tickets::assign($ticket, $agent);
-                StaffDesk::mirror($ticket, '🙋 <b>' . Telegram::escape(Agents::publicName($agent)) . '</b> взял(а) тикет');
-                $answer('Тикет ваш');
+            case 'grab':
+                $answer(self::take($ticket, $agent, 'telegram'), true);
                 return;
             case 'close':
+                if ($owner = Tickets::lockedBy($ticket, $agent)) {
+                    $answer(Tickets::lockText($ticket, $owner), true);
+                    return;
+                }
                 Tickets::close($ticket, $agent);
                 $answer('Закрыт');
                 return;
             case 'draft':
                 $answer('Пишу черновик…');
-                Jobs::push('draft', ['ticket_id' => (int) $ticket['id']]);
+                Jobs::push('draft', ['ticket_id' => (int) $ticket['id'], 'desk' => 'tg']);
                 return;
         }
+    }
+
+    /** «Взять»: free → yours; yours → nothing; someone else's → refused for operators, taken over by seniors. */
+    public static function take(array $ticket, array $agent, string $via): string
+    {
+        $cur = (int) ($ticket['assignee_id'] ?? 0);
+        if ($cur === (int) $agent['id']) {
+            return 'Тикет уже ваш';
+        }
+        if ($cur && !Agents::isSenior($agent)) {
+            $owner = Agents::find($cur);
+            return $owner ? Tickets::lockText($ticket, $owner) : 'Тикет уже в работе';
+        }
+        $prev = $cur ? Agents::find($cur) : null;
+        Tickets::assign($ticket, $agent);
+        Desk::mirror($ticket, $prev
+            ? '🛡 <b>' . Telegram::escape(Agents::publicName($agent)) . '</b> перехватил(а) тикет у ' . Telegram::escape(Agents::publicName($prev))
+            : '🙋 <b>' . Telegram::escape(Agents::publicName($agent)) . '</b> взял(а) тикет', false, 'all');
+        return $prev ? 'Перехвачено у ' . $prev['name'] : 'Тикет ваш — другие не смогут ответить';
     }
 
     private static function acceptInvite(array $from, string $token): void

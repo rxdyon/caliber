@@ -175,13 +175,13 @@ final class Vk
         }
         $gid = (int) $group['id'];
         $steps[] = 'Сообщество: ' . $group['name'] . ' (club' . $gid . ')';
-        $r = self::call('groups.setSettings', ['group_id' => $gid, 'messages' => 1, 'bots_capabilities' => 1, 'bots_start_button' => 1, 'bots_add_to_chat' => 0], $token);
+        $r = self::call('groups.setSettings', ['group_id' => $gid, 'messages' => 1, 'bots_capabilities' => 1, 'bots_start_button' => 1, 'bots_add_to_chat' => 1], $token);
         $steps[] = isset($r['response']) ? 'Сообщения и возможности ботов включены, кнопка «Начать» показана' : 'Не удалось включить сообщения: ' . self::$lastError;
         $r = self::call('groups.setLongPollSettings', [
             'group_id' => $gid, 'enabled' => 1, 'api_version' => self::VERSION,
-            'message_new' => 1, 'message_allow' => 1, 'message_deny' => 1, 'message_edit' => 0, 'message_reply' => 0,
+            'message_new' => 1, 'message_allow' => 1, 'message_deny' => 1, 'message_edit' => 0, 'message_reply' => 0, 'message_event' => 1,
         ], $token);
-        $steps[] = isset($r['response']) ? 'Bots Long Poll включён (message_new, allow/deny)' : 'Long Poll: ' . self::$lastError;
+        $steps[] = isset($r['response']) ? 'Bots Long Poll включён (сообщения, кнопки, беседы)' : 'Long Poll: ' . self::$lastError;
         return [true, $group, $steps];
     }
 }

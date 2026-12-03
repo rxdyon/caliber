@@ -67,10 +67,19 @@ Jobs::$inline = true; // run background jobs right away so the assertions see th
 $messageId = 1000;
 Http::fake(static function (string $method, string $url, array $req) use (&$messageId): array {
     if (str_contains($url, 'api.vk.com')) {
+        if (str_contains($url, 'messages.send') && str_contains((string) ($req['body'] ?? json_encode($req)), 'peer_ids')) {
+            return ['code' => 200, 'json' => ['response' => [['peer_id' => 2000000001, 'message_id' => 0, 'conversation_message_id' => ++$messageId]]], 'raw' => '', 'error' => ''];
+        }
         if (str_contains($url, 'users.get')) {
             return ['code' => 200, 'json' => ['response' => [['id' => 7, 'first_name' => 'Ivan', 'last_name' => 'VK', 'screen_name' => 'ivan']]], 'raw' => '', 'error' => ''];
         }
         return ['code' => 200, 'json' => ['response' => ++$messageId], 'raw' => '', 'error' => ''];
+    }
+    if (str_contains($url, 'cloudflare.com')) {
+        return ['code' => 500, 'json' => ['errors' => [['message' => 'upstream down']]], 'raw' => '', 'error' => ''];
+    }
+    if (str_contains($url, 'ai-ok.test')) {
+        return ['code' => 200, 'json' => ['choices' => [['message' => ['content' => '<think>x</think>**Проверьте** папку «Спам».']]]], 'raw' => '', 'error' => ''];
     }
     if (str_contains($url, 'getChatMember')) {
         return ['code' => 200, 'json' => ['ok' => true, 'result' => ['status' => 'administrator', 'can_manage_topics' => true]], 'raw' => '', 'error' => ''];
@@ -227,6 +236,83 @@ for ($i = 0; $i < 200; $i++) {
 }
 $ms = (hrtime(true) - $t) / 1e6 / 200;
 check(sprintf('template render + ticket lookup is fast (%.2f ms)', $ms), $ms < 5);
+
+echo "Scenario, ownership lock, desks\n";
+$root = \Relay\Domain\Flow::root();
+$kids = \Relay\Domain\Flow::children((int) $root['id']);
+check('scenario tree is seeded (root + topics)', $root !== null && count($kids) >= 6);
+$pay = current(array_filter($kids, static fn($k) => $k['category'] === 'payment' || str_contains($k['title'], 'Оплат')));
+$client = ['id' => 888, 'first_name' => 'Masha', 'language_code' => 'ru', 'is_bot' => false];
+$tg(['from' => $client, 'chat' => ['id' => 888, 'type' => 'private'], 'text' => '/start']);
+check('/start shows the menu screen with inline buttons', str_contains(json_encode(lastBody('sendMessage')['reply_markup'] ?? []), '"callback_data":"f:'));
+Http::$sent = [];
+TelegramBot::handle(['update_id' => 900, 'callback_query' => ['id' => 'q1', 'from' => $client, 'message' => ['message_id' => 31, 'chat' => ['id' => 888, 'type' => 'private']], 'data' => 'f:' . $pay['id']]]);
+check('menu button edits the same message (no chat spam)', (int) (lastBody('editMessageText')['message_id'] ?? 0) === 31 && !sentTo('sendMessage'));
+$form = current(array_filter(\Relay\Domain\Flow::children((int) $pay['id']), static fn($k) => $k['kind'] === 'ticket'));
+TelegramBot::handle(['update_id' => 901, 'callback_query' => ['id' => 'q2', 'from' => $client, 'message' => ['message_id' => 31, 'chat' => ['id' => 888, 'type' => 'private']], 'data' => 'f:' . $form['id']]]);
+$mc = DB::row("SELECT * FROM contacts WHERE channel = 'telegram' AND external_id = '888'");
+Consent::give($mc, 'test');
+$tg(['from' => $client, 'chat' => ['id' => 888, 'type' => 'private'], 'text' => 'Нужен чек за оплату']);
+$pt = DB::row('SELECT * FROM tickets WHERE contact_id = ? ORDER BY id DESC LIMIT 1', [$mc['id']]);
+check('scenario form creates a categorised ticket with its path', $pt && $pt['category'] === 'payment' && str_contains((string) $pt['flow_path'], '›'));
+
+$boris = Agents::create('Boris', 'agent', null, null, 43);
+$borisMsg = static fn(string $text) => $tg(['from' => ['id' => 43, 'first_name' => 'Boris', 'is_bot' => false], 'chat' => ['id' => -100500, 'type' => 'supergroup', 'is_forum' => true], 'message_thread_id' => 78, 'is_topic_message' => true, 'text' => $text]);
+DB::q('UPDATE tickets SET staff_topic_id = 78 WHERE id = ?', [$pt['id']]);
+$lt = Tickets::find((int) $pt['id']);
+check('lock scenario prepared', $lt !== null);
+if ($lt) {
+    DB::q("UPDATE tickets SET status = 'open', assignee_id = ? WHERE id = ?", [$admin['id'], $lt['id']]);
+    $lc = Contacts::find((int) $lt['contact_id']);
+    Http::$sent = [];
+    $borisMsg('Я тоже отвечу');
+    $toC = array_filter(sentTo('sendMessage'), static fn($r) => (json_decode($r['body'], true)['chat_id'] ?? null) == $lc['external_id']);
+    check('taken ticket: another operator cannot answer', !$toC && str_contains(json_encode(lastBody('sendMessage'), JSON_UNESCAPED_UNICODE), 'ведёт'));
+    $borisMsg('// подсказка для Анны');
+    check('…but can leave an internal note', (int) DB::val('SELECT is_internal FROM messages WHERE ticket_id = ? ORDER BY id DESC LIMIT 1', [$lt['id']]) === 1);
+    check('operator cannot take over a taken ticket', !str_contains(\Relay\Bot\TelegramBot::take(Tickets::find((int) $lt['id']), $boris, 'staff_chat'), 'Перехвачено') && (int) Tickets::find((int) $lt['id'])['assignee_id'] === (int) $admin['id']);
+    $boss = Agents::create('Vera', 'manager', null, null, 44);
+    check('senior can take it over', str_contains(\Relay\Bot\TelegramBot::take(Tickets::find((int) $lt['id']), $boss, 'staff_chat'), 'Перехвачено') && (int) Tickets::find((int) $lt['id'])['assignee_id'] === (int) $boss['id']);
+}
+
+Settings::set('vk.staff_peer', '2000000001');
+$mk = static fn(string $ch) => ['channel' => $ch];
+check('routing: Telegram → TG group, VK → VK chat, site → both',
+    \Relay\Domain\Desk::targets([], $mk('telegram')) === ['tg'] && \Relay\Domain\Desk::targets([], $mk('vk')) === ['vk'] && \Relay\Domain\Desk::targets([], $mk('web')) === ['tg', 'vk']);
+Http::$sent = [];
+VkBot::handle(['type' => 'message_new', 'object' => ['message' => ['from_id' => 9, 'peer_id' => 9, 'text' => 'Вопрос из VK', 'conversation_message_id' => 1]]]);
+$vc = DB::row("SELECT * FROM contacts WHERE channel = 'vk' AND external_id = '9'");
+Consent::give($vc, 'test');
+Http::$sent = [];
+VkBot::handle(['type' => 'message_new', 'object' => ['message' => ['from_id' => 9, 'peer_id' => 9, 'text' => 'Вопрос из VK', 'conversation_message_id' => 2]]]);
+$vt = Tickets::activeFor((int) $vc['id']);
+check('VK ticket lands in the VK support chat, not in Telegram', $vt && $vt['vk_staff_cmid'] && !sentTo('createForumTopic'));
+DB::q('UPDATE agents SET vk_id = 501 WHERE id = ?', [$boris['id']]);
+Http::$sent = [];
+VkBot::handle(['type' => 'message_new', 'object' => ['message' => ['from_id' => 501, 'peer_id' => 2000000001, 'text' => 'Ответ из беседы', 'conversation_message_id' => 900, 'reply_message' => ['conversation_message_id' => (int) $vt['vk_staff_cmid']]]]]);
+check('reply in the VK chat reaches the VK customer', (bool) array_filter(sentTo('messages.send'), static fn($r) => str_contains((string) $r['body'], 'peer_id=9&') && str_contains(urldecode((string) $r['body']), 'Ответ из беседы')));
+check('first reply locks the ticket to that agent', (int) Tickets::find((int) $vt['id'])['assignee_id'] === (int) $boris['id']);
+
+Settings::set('ai.enabled', '1');
+Settings::set('ai.order', 'cf,openai');
+Settings::set('ai.cf_account', 'acc');
+Settings::set('ai.cf_token', 'tok');
+Settings::set('ai.key', 'k');
+Settings::set('ai.base_url', 'https://ai-ok.test/v1');
+Settings::set('ai.stream', '0');
+$a = \Relay\AI\Assistant::answer([['role' => 'user', 'content' => 'код не приходит']]);
+check('AI fails over to the next provider and cleans the text', $a === 'Проверьте папку «Спам».' && \Relay\AI\Assistant::$used === 'openai', (string) $a . ' / ' . \Relay\AI\Assistant::$lastError);
+check('dead provider is skipped for a while', (int) Kv::get('ai.skip.cf', '0') > time());
+Settings::set('ai.enabled', '0');
+
+$login = \Relay\Domain\CustomerAuth::start('1.2.3.4', 'Mozilla/5.0 (Windows NT 10.0) Chrome/120');
+$tok = (string) preg_replace('~.*login_~', '', $login['links']['telegram'] ?? '');
+$tg(['from' => $client, 'chat' => ['id' => 888, 'type' => 'private'], 'text' => '/start login_' . $tok]);
+check('site sign-in: bot asks «это вы?»', str_contains(json_encode(lastBody('sendMessage')['reply_markup'] ?? []), 'login:' . $tok . ':1'));
+check('…browser waits until confirmed', \Relay\Domain\CustomerAuth::poll($login['poll']) === 'pending');
+TelegramBot::handle(['update_id' => 950, 'callback_query' => ['id' => 'q9', 'from' => $client, 'message' => ['message_id' => 40, 'chat' => ['id' => 888, 'type' => 'private']], 'data' => 'login:' . $tok . ':1']]);
+$got = \Relay\Domain\CustomerAuth::poll($login['poll']);
+check('…then gets the session once', $got === (int) $mc['id'] && \Relay\Domain\CustomerAuth::poll($login['poll']) === 'expired');
 
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

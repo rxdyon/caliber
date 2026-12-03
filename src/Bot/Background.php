@@ -12,7 +12,7 @@ use Relay\Core\DB;
 use Relay\Core\Http;
 use Relay\Core\Jobs;
 use Relay\Domain\Contacts;
-use Relay\Domain\StaffDesk;
+use Relay\Domain\Desk;
 use Relay\Domain\Tickets;
 
 /** Handlers for background jobs (see Core\Jobs). Each one is idempotent enough to be retried. */
@@ -42,7 +42,7 @@ final class Background
                 return;
             }
             Tickets::insertMessage((int) $ticket['id'], 'system', '🎙 Расшифровка: ' . $text, 'system', null, null, true);
-            StaffDesk::mirror($ticket, '🎙 <b>Расшифровка голосового</b>' . "\n" . Telegram::escape($text));
+            Desk::mirror($ticket, '🎙 <b>Расшифровка голосового</b>' . "\n" . Telegram::escape($text));
         });
 
         Jobs::on('vk_media', static function (array $p): void {
@@ -59,6 +59,36 @@ final class Background
             }
         });
 
+        // Picture cards for customers: rendered + uploaded here so the bot reply path stays instant.
+        Jobs::on('card', static function (array $p): void {
+            $contact = Contacts::find((int) $p['contact_id']);
+            $ticket = isset($p['ticket_id']) ? Tickets::find((int) $p['ticket_id']) : null;
+            if (!$contact || !$ticket) {
+                return;
+            }
+            $l = $contact['lang'];
+            $tone = ['payment' => 'amber', 'account' => 'sky', 'bug' => 'rose', 'complaint' => 'rose', 'idea' => 'mint', 'ai' => 'violet'][$ticket['category']] ?? 'green';
+            $spec = [
+                'kind' => 'ticket', 'tone' => $tone,
+                'kicker' => Texts::get('card.ticket.kicker', [], $l),
+                'big' => '#' . $ticket['public_id'],
+                'title' => Texts::get('category.' . $ticket['category'], [], $l),
+                'subtitle' => Texts::get('card.ticket.sub', [], $l),
+                'chips' => array_values(array_filter([(string) \Relay\Core\Settings::get('support.hours', '') ?: null])),
+            ];
+            $kb = Keyboards::main($contact);
+            $sent = false;
+            if ($contact['channel'] === 'telegram') {
+                $sent = \Relay\Render\Cards::sendTelegram($contact['external_id'], $spec, (string) $p['html'], $kb['telegram'] ?? []) !== null;
+            } elseif ($contact['channel'] === 'vk') {
+                $att = \Relay\Render\Cards::vkAttachment((int) $contact['external_id'], $spec);
+                $sent = $att !== null && Vk::send((int) $contact['external_id'], (string) $p['html'], $kb['vk'] ?? null, $att) !== null;
+            }
+            if (!$sent) {
+                CustomerBot::say($contact, (string) $p['html'], $kb);
+            }
+        });
+
         Jobs::on('staff_ai', static fn(array $p) => StaffAssistant::run($p));
 
         Jobs::on('draft', static function (array $p): void {
@@ -71,9 +101,14 @@ final class Background
                 array_filter(Tickets::messages((int) $ticket['id']), static fn($r) => !$r['is_internal'] && $r['author'] !== 'system')
             );
             $draft = Assistant::answer(array_values($history), 'draft');
-            StaffDesk::mirror($ticket, $draft
+            $html = $draft
                 ? "✨ <b>Черновик ИИ</b> — скопируйте, поправьте и отправьте реплаем:\n<code>" . Telegram::escape($draft) . '</code>'
-                : '✨ ИИ недоступен: ' . Telegram::escape(Assistant::$lastError ?? 'включите его в панели → Настройки') . '.');
+                : '✨ ИИ недоступен: ' . Telegram::escape(Assistant::$lastError ?? 'включите его в панели → Настройки') . '.';
+            match ($p['desk'] ?? '') {
+                'vk'    => \Relay\Domain\VkDesk::mirror($ticket, $html),
+                'tg'    => \Relay\Domain\StaffDesk::mirror($ticket, $html),
+                default => Desk::mirror($ticket, $html),
+            };
         });
     }
 

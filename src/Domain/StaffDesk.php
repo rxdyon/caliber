@@ -72,32 +72,28 @@ final class StaffDesk
         if ($isNew) {
             $topic = null;
             if (self::isForum()) {
-                $res = Telegram::call('createForumTopic', [
+                $res = Telegram::call('createForumTopic', array_filter([
                     'chat_id'    => $chat,
-                    'name'       => mb_substr("#{$ticket['public_id']} · {$contact['name']}", 0, 120),
+                    'name'       => self::topicName($ticket, $contact),
                     'icon_color' => $ticket['category'] === 'complaint' ? 0xFF93B2 : ($ticket['category'] === 'bug' ? 0xFFD67E : 0x6FB9F0),
-                ]);
+                    'icon_custom_emoji_id' => self::topicIcon($ticket['category']),
+                ]));
                 $topic = $res['result']['message_thread_id'] ?? null;
                 if ($topic === null && preg_match('~rights|not enough|CHAT_ADMIN_REQUIRED|not a forum~i', (string) ($res['description'] ?? ''))) {
                     Settings::set('telegram.can_topics', '0'); // stop trying; the health check tells the owner what to fix
                 }
             }
             $card = sprintf(
-                "%s <b>#%s</b> · %s\n%s · %s\n\n%s",
+                "%s <b>#%s</b> · %s\n%s · %s%s\n\n%s",
                 $channelIcon,
                 $ticket['public_id'],
                 Texts::get('category.' . $ticket['category']),
                 $who,
                 $contact['channel'],
+                !empty($ticket['flow_path']) ? "\n🧭 " . Telegram::escape($ticket['flow_path']) : '',
                 Telegram::escape($text)
             );
-            $extra = Telegram::inlineKeyboard([[
-                ['text' => '🙋 Взять', 'callback_data' => "take:{$ticket['id']}"],
-                ['text' => '✨ Черновик ИИ', 'callback_data' => "draft:{$ticket['id']}"],
-                ['text' => '✅ Закрыть', 'callback_data' => "close:{$ticket['id']}"],
-            ], [
-                ['text' => '↗ Открыть в панели', 'url' => Config::url('panel/tickets/' . $ticket['id'])],
-            ]]);
+            $extra = ['reply_markup' => self::cardMarkup($ticket)];
             if ($topic) {
                 $extra['message_thread_id'] = $topic;
             }
@@ -110,6 +106,9 @@ final class StaffDesk
             DB::q('UPDATE tickets SET staff_topic_id = ?, staff_card_id = ? WHERE id = ?', [$topic, $mid, $ticket['id']]);
             if ($mid) {
                 self::link($chat, $mid, (int) $ticket['id']);
+                if ($topic) {
+                    Telegram::call('pinChatMessage', ['chat_id' => $chat, 'message_id' => $mid, 'disable_notification' => true], 5);
+                }
             }
             self::relayMedia($chat, Tickets::find((int) $ticket['id']), $attachments);
             return;
@@ -121,6 +120,7 @@ final class StaffDesk
             $extra['message_thread_id'] = (int) $ticket['staff_topic_id'];
             if ($ticket['status'] === 'open') {
                 Telegram::call('reopenForumTopic', ['chat_id' => $chat, 'message_thread_id' => (int) $ticket['staff_topic_id']]);
+                self::sync($ticket);
             }
         } elseif ($ticket['staff_card_id']) {
             $extra['reply_parameters'] = ['message_id' => (int) $ticket['staff_card_id'], 'allow_sending_without_reply' => true];
@@ -177,6 +177,77 @@ final class StaffDesk
         }
     }
 
+    /** Card buttons: free ticket → «Взять»; taken → who leads it, seniors can take it over. */
+    public static function cardMarkup(array $ticket): array
+    {
+        $id = (int) $ticket['id'];
+        $owner = !empty($ticket['assignee_id']) ? Agents::find((int) $ticket['assignee_id']) : null;
+        $closed = ($ticket['status'] ?? '') === 'closed';
+        $first = $closed
+            ? ['text' => '✅ Закрыт', 'callback_data' => "info:{$id}"]
+            : ($owner
+                ? ['text' => '🔒 ' . mb_substr(Agents::publicName($owner), 0, 28), 'callback_data' => "take:{$id}"]
+                : ['text' => '🙋 Взять', 'callback_data' => "take:{$id}", 'style' => 'success']);
+        $row = [$first, ['text' => '✨ Черновик', 'callback_data' => "draft:{$id}"]];
+        if (!$closed) {
+            $row[] = ['text' => '✅ Закрыть', 'callback_data' => "close:{$id}"];
+        }
+        return ['inline_keyboard' => [$row, [['text' => '↗ Открыть в панели', 'url' => Config::url('panel/tickets/' . $id)]]]];
+    }
+
+    /** 🟢 new · 🟡 in work (with the assignee) · ✅ closed — visible right in the topic list. */
+    public static function topicName(array $ticket, ?array $contact = null): string
+    {
+        $contact ??= Contacts::find((int) $ticket['contact_id']);
+        $owner = !empty($ticket['assignee_id']) ? Agents::find((int) $ticket['assignee_id']) : null;
+        $mark = ($ticket['status'] ?? 'open') === 'closed' ? '✅' : ($owner ? '🟡' : '🟢');
+        $name = $mark . ' #' . $ticket['public_id'] . ' · ' . ($contact['name'] ?? '');
+        if ($owner && ($ticket['status'] ?? '') !== 'closed') {
+            $name .= ' → ' . $owner['name'];
+        }
+        return mb_substr($name, 0, 120);
+    }
+
+    /** Custom emoji topic icons by category (from getForumTopicIconStickers, cached for a day). */
+    public static function topicIcon(string $category): ?string
+    {
+        $want = ['payment' => ['💰', '💸', '💳'], 'account' => ['🔐', '🔑', '👤'], 'bug' => ['🔥', '⚡️', '💥'], 'complaint' => ['❗️', '‼️', '🔥'], 'idea' => ['💡', '✨'], 'ai' => ['🤖', '💬'], 'question' => ['💬', '❓', '📝']][$category] ?? ['💬'];
+        [$exp, $map] = array_pad(explode('|', (string) \Relay\Core\Kv::get('tg.topic_icons', ''), 2), 2, null);
+        if ((int) $exp < time()) {
+            $res = Telegram::call('getForumTopicIconStickers', [], 5);
+            $list = [];
+            foreach ($res['result'] ?? [] as $st) {
+                if (!empty($st['emoji']) && !empty($st['custom_emoji_id'])) {
+                    $list[$st['emoji']] ??= $st['custom_emoji_id'];
+                }
+            }
+            $map = json_encode($list, JSON_UNESCAPED_UNICODE);
+            \Relay\Core\Kv::set('tg.topic_icons', (time() + ($list ? 86400 : 600)) . '|' . $map);
+        }
+        $list = json_decode((string) $map, true) ?: [];
+        foreach ($want as $e) {
+            if (isset($list[$e])) {
+                return (string) $list[$e];
+            }
+        }
+        return null;
+    }
+
+    /** Keeps the topic title and the card buttons in line with the ticket state. */
+    public static function sync(array $ticket): void
+    {
+        $chat = self::chatId();
+        if ($chat === null) {
+            return;
+        }
+        if ($ticket['staff_topic_id']) {
+            Telegram::call('editForumTopic', ['chat_id' => $chat, 'message_thread_id' => (int) $ticket['staff_topic_id'], 'name' => self::topicName($ticket)], 5);
+        }
+        if ($ticket['staff_card_id']) {
+            Telegram::call('editMessageReplyMarkup', ['chat_id' => $chat, 'message_id' => (int) $ticket['staff_card_id'], 'reply_markup' => self::cardMarkup($ticket)], 5);
+        }
+    }
+
     public static function closed(array $ticket, ?array $agent): void
     {
         $chat = self::chatId();
@@ -185,6 +256,7 @@ final class StaffDesk
         }
         $ticket = Tickets::find((int) $ticket['id']);
         self::mirror($ticket, '✅ <b>#' . $ticket['public_id'] . '</b> закрыт' . ($agent ? ' · ' . Telegram::escape($agent['name']) : ''));
+        self::sync($ticket);
         if ($ticket['staff_topic_id']) {
             Telegram::call('closeForumTopic', ['chat_id' => $chat, 'message_thread_id' => (int) $ticket['staff_topic_id']]);
         }

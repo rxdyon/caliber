@@ -56,6 +56,13 @@ final class CustomerBot
             case 'start':
                 Contacts::update((int) $contact['id'], ['awaiting' => null, 'mode' => 'human']);
                 self::say($contact, Texts::get('welcome', ['name' => htmlspecialchars($contact['name'])], $contact['lang']), Keyboards::main($contact));
+                if ($contact['channel'] !== 'web') {
+                    Screens::show($contact);
+                }
+                return;
+            case 'menu':
+                Contacts::update((int) $contact['id'], ['awaiting' => null, 'mode' => 'human']);
+                $contact['channel'] !== 'web' ? Screens::show($contact) : self::say($contact, Texts::get('ask.question', [], $contact['lang']));
                 return;
             case 'terms':
                 self::terms($contact);
@@ -133,7 +140,12 @@ final class CustomerBot
             $category = $contact['awaiting'] ?: 'question';
             Contacts::update((int) $contact['id'], ['awaiting' => null]);
             $ticket = Tickets::create($contact, $category, $body, $contact['channel'], $attachments);
-            self::say($contact, Texts::get('ticket.created', ['id' => $ticket['public_id'], 'hours' => (string) \Relay\Core\Settings::get('support.hours', '')], $contact['lang']), Keyboards::main($contact));
+            $html = Texts::get('ticket.created', ['id' => $ticket['public_id'], 'hours' => (string) \Relay\Core\Settings::get('support.hours', '')], $contact['lang']);
+            if ($contact['channel'] !== 'web' && \Relay\Render\Cards::enabled()) {
+                Jobs::push('card', ['contact_id' => (int) $contact['id'], 'kind' => 'ticket', 'ticket_id' => (int) $ticket['id'], 'html' => $html]);
+            } else {
+                self::say($contact, $html, Keyboards::main($contact));
+            }
         }
         if ($isVoice) {
             Jobs::push('transcribe', ['ticket_id' => (int) $ticket['id'], 'media' => $attachments[0]]);
@@ -208,7 +220,7 @@ final class CustomerBot
             static fn($r) => ['role' => $r['role'], 'content' => $r['content']],
             array_reverse(DB::all('SELECT role, content FROM ai_turns WHERE contact_id = ? ORDER BY id DESC LIMIT 12', [$contact['id']]))
         );
-        $answer = Assistant::answer($history);
+        $answer = self::streamed($contact, $history);
         if ($answer === null) {
             self::say($contact, Texts::get('ai.unavailable', [], $contact['lang']));
             self::escalate($contact);
@@ -224,6 +236,34 @@ final class CustomerBot
         self::say($contact, $html, $buttons);
         if ($spoken && Voice::enabled() && \Relay\Core\Settings::bool('voice.auto', true)) {
             Voice::sendTo($contact, $answer); // asked by voice → answered by voice too
+        }
+    }
+
+    /**
+     * Telegram: the answer is typed live in a draft bubble (sendMessageDraft) while the model streams,
+     * then the final message replaces it. Other channels get the whole answer at once.
+     */
+    private static function streamed(array $contact, array $history): ?string
+    {
+        if ($contact['channel'] !== 'telegram' || !\Relay\Core\Settings::bool('ai.stream', true)) {
+            return Assistant::answer($history);
+        }
+        $draft = random_int(1, 2_000_000_000);
+        $buf = '';
+        $last = 0.0;
+        Assistant::$onDelta = static function (string $delta) use ($contact, $draft, &$buf, &$last): void {
+            $buf .= $delta;
+            $now = microtime(true);
+            if ($now - $last < 0.35 || mb_strlen($buf) < 12) {
+                return;
+            }
+            $last = $now;
+            Telegram::call('sendMessageDraft', ['chat_id' => $contact['external_id'], 'draft_id' => $draft, 'text' => mb_substr(Assistant::clean($buf), 0, 4000) . ' ▍'], 3);
+        };
+        try {
+            return Assistant::answer($history);
+        } finally {
+            Assistant::$onDelta = null;
         }
     }
 

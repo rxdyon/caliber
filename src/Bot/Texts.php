@@ -24,11 +24,17 @@ final class Texts
         foreach (['ru', 'en'] as $lang) {
             self::$cache[$lang] ??= require APP_ROOT . "/locales/{$lang}.php";
             foreach (self::$cache[$lang] as $k => $v) {
-                if (str_starts_with($k, 'btn.') && mb_strtolower($v) === mb_strtolower(trim($label))) {
+                if (str_starts_with($k, 'btn.') && self::bare($v) === self::bare($label)) {
                     return substr($k, 4);
                 }
             }
         }
         return null;
+    }
+
+    /** Button labels match with or without the leading emoji («🏠 Меню» == «Меню»). */
+    private static function bare(string $s): string
+    {
+        return mb_strtolower(trim((string) preg_replace('/^[^\p{L}\p{N}]+/u', '', $s)));
     }
 }

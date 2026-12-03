@@ -26,7 +26,7 @@ final class Sla
             DB::q('UPDATE tickets SET sla_notified_at = NOW() WHERE id = ?', [$t['id']]);
             $wait = (int) round((time() - strtotime($t['last_customer_at'])) / 60);
             $who = $t['assignee_id'] ? Agents::find((int) $t['assignee_id']) : null;
-            StaffDesk::mirror($t, sprintf(
+            Desk::mirror($t, sprintf(
                 '⏰ <b>#%s</b> — клиент ждёт ответа %s%s',
                 $t['public_id'],
                 human_minutes($wait),

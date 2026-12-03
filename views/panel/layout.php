@@ -14,16 +14,19 @@ $active = static fn(string $p) => str_ends_with(rtrim((string) $path, '/'), $p) 
 <title><?= e($title) ?> · Relay</title>
 <link rel="icon" href="<?= e(url('favicon.svg')) ?>" type="image/svg+xml">
 <link rel="preload" href="<?= e(asset('fonts/onest-cyrillic.woff2')) ?>" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.dataset.theme = localStorage.getItem('relay-theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')</script>
 <link rel="stylesheet" href="<?= e(asset('panel.css')) ?>">
 <script src="<?= e(asset('panel.js')) ?>" defer></script>
 </head>
 <body>
+<div class="glow" aria-hidden="true"><i></i><i></i></div>
 <aside class="side">
   <a class="side__brand" href="<?= e(url('panel')) ?>"><?= logo(32) ?>Relay</a>
   <nav class="side__nav">
     <a class="<?= $active('/panel') ?>" href="<?= e(url('panel')) ?>"><span>◧</span>Обзор</a>
     <a class="<?= $active('/panel/tickets') ?>" href="<?= e(url('panel/tickets')) ?>"><span>✉</span>Тикеты<?php if ((int) ($counts['open'] ?? 0)): ?><em data-open-count><?= (int) $counts['open'] ?></em><?php endif; ?></a>
     <a class="<?= $active('/panel/macros') ?>" href="<?= e(url('panel/macros')) ?>"><span>▤</span>Шаблоны</a>
+    <?php if (Auth::can('manager', $agent)): ?><a class="<?= $active('/panel/flow') ?>" href="<?= e(url('panel/flow')) ?>"><span>⌘</span>Сценарий бота</a><?php endif; ?>
     <a class="<?= $active('/panel/team') ?>" href="<?= e(url('panel/team')) ?>"><span>◎</span>Команда</a>
     <?php if (Auth::can('manager', $agent)): ?><a class="<?= $active('/panel/broadcast') ?>" href="<?= e(url('panel/broadcast')) ?>"><span>➚</span>Рассылка</a><?php endif; ?>
     <?php if (Auth::can('admin', $agent)): ?>
@@ -34,6 +37,7 @@ $active = static fn(string $p) => str_ends_with(rtrim((string) $path, '/'), $p) 
   <div class="side__me">
     <img class="ava-img" src="<?= e(Agents::avatarUrl($agent)) ?>" width="36" height="36" alt="">
     <div><b><?= e($agent['name']) ?></b><small><?= e(Agents::tag($agent)) ?> · <?= e(Agents::ROLE_LABELS[$agent['role']]) ?></small></div>
+    <button class="icon-btn theme-btn" type="button" data-theme-toggle title="Светлая / тёмная тема" aria-label="Сменить тему"><span class="theme-btn__sun">☀</span><span class="theme-btn__moon">☾</span></button>
     <form method="post" action="<?= e(url('panel/logout')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="icon-btn" title="Выйти" aria-label="Выйти">⎋</button></form>
   </div>
 </aside>

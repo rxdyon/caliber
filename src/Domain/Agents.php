@@ -21,6 +21,17 @@ final class Agents
         return DB::row('SELECT * FROM agents WHERE telegram_id = ? AND is_active = 1', [$telegramId]);
     }
 
+    public static function byVk(int $vkId): ?array
+    {
+        return $vkId > 0 ? DB::row('SELECT * FROM agents WHERE vk_id = ? AND is_active = 1', [$vkId]) : null;
+    }
+
+    /** Seniors (manager and above) may step into anyone's ticket; operators work only their own. */
+    public static function isSenior(array $agent): bool
+    {
+        return (\Relay\Core\Auth::RANK[$agent['role']] ?? 0) >= \Relay\Core\Auth::RANK['manager'];
+    }
+
     public static function create(string $name, string $role, ?string $login = null, ?string $password = null, ?int $telegramId = null): array
     {
         $id = DB::insert('agents', [

@@ -27,7 +27,7 @@ fi
 ls -1t "$BACKUP_DIR" | tail -n +21 | sed "s#^#$BACKUP_DIR/#" | xargs -r rm -f   # keep the last 20
 
 log "files"
-mkdir -p "$APP/storage/logs" "$APP/storage/sessions"
+mkdir -p "$APP/storage/logs" "$APP/storage/sessions" "$APP/storage/cards"
 rsync -a --delete --exclude config.php --exclude storage/ --exclude .github/ --exclude tests/ "$SRC/" "$APP/"
 
 FIRST_RUN=0

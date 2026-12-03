@@ -8,6 +8,7 @@ use Relay\Core\Router;
 use Relay\Http\Hooks;
 use Relay\Http\Landing;
 use Relay\Http\Legal;
+use Relay\Http\Me;
 use Relay\Http\Panel;
 use Relay\Http\WebApi;
 
@@ -24,6 +25,13 @@ $router->get('/legal', [Legal::class, 'index']);
 $router->get('/legal/{doc}', [Legal::class, 'show']);
 $router->post('/api/chat', [WebApi::class, 'send']);
 $router->get('/api/chat', [WebApi::class, 'poll']);
+
+$router->get('/me', [Me::class, 'page']);
+$router->post('/me/send', [Me::class, 'send']);
+$router->post('/me/logout', [Me::class, 'logout']);
+$router->post('/api/me/login', [Me::class, 'login']);
+$router->get('/api/me/poll', [Me::class, 'poll']);
+$router->get('/api/me/updates', [Me::class, 'updates']);
 
 $router->post('/hooks/telegram', [Hooks::class, 'telegram']);
 $router->post('/hooks/vk', [Hooks::class, 'vk']);
@@ -52,6 +60,9 @@ $router->post('/panel/settings/telegram', [Panel::class, 'telegramConnect']);
 $router->post('/panel/settings/vk', [Panel::class, 'vkConnect']);
 $router->post('/panel/settings/ai-test', [Panel::class, 'aiTest']);
 $router->post('/panel/settings/voice-test', [Panel::class, 'voiceTest']);
+$router->get('/panel/flow', [Panel::class, 'flow']);
+$router->post('/panel/flow', [Panel::class, 'flowSave']);
+$router->get('/panel/flow/card/{id}', [Panel::class, 'flowCard']);
 $router->get('/panel/macros', [Panel::class, 'macros']);
 $router->post('/panel/macros', [Panel::class, 'macroSave']);
 $router->get('/panel/broadcast', [Panel::class, 'broadcastForm']);

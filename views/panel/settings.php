@@ -65,26 +65,45 @@ $stateLabel = ['ok' => 'работает', 'warn' => 'внимание', 'fail' 
   <section class="panel stack" id="ai">
     <h2>ИИ-ассистент</h2>
     <label class="check"><input type="checkbox" name="ai_enabled" <?= $values['ai.enabled'] ? 'checked' : '' ?>> Отвечать клиентам в режиме ИИ, предлагать черновики и помогать в группе</label>
+    <p class="small muted">Цепочка как в Полине: если первая нейросеть не ответила, сразу пробуем следующую. Упавший по сети провайдер пропускается 3 минуты, с неверным ключом — час.</p>
     <div class="cols cols--3">
-      <label>Основной провайдер<select name="ai_provider"><option value="gemini" <?= ($values['ai.provider'] ?: 'gemini') === 'gemini' ? 'selected' : '' ?>>Google Gemini</option><option value="openai" <?= $values['ai.provider'] === 'openai' ? 'selected' : '' ?>>OpenAI-совместимый</option></select></label>
-      <label>Модель Gemini<input name="ai_gemini_model" value="<?= $v('ai.gemini_model') ?>" placeholder="gemini-3.5-flash-lite"></label>
-      <label>Ключ Gemini<input type="password" name="ai_gemini_key" placeholder="<?= e($secret('ai.gemini_key')) ?>"></label>
+      <label>Порядок<input name="ai_order" value="<?= $v('ai.order') ?>" placeholder="giga,cf,gemini,openai,or"></label>
+      <label class="check"><input type="checkbox" name="ai_stream" <?= $values['ai.stream'] ? 'checked' : '' ?>> Печатать ответ вживую в Telegram</label>
+      <label class="check"><input type="checkbox" name="ai_proxy_all" <?= $values['ai.proxy_all'] ? 'checked' : '' ?>> Cloudflare и OpenRouter через прокси</label>
     </div>
-    <details class="adv" <?= empty($values['ai.gemini_base']) ? '' : 'open' ?>><summary>Доступ к Google из РФ — relay или прокси</summary>
-      <p class="small muted">Google не принимает запросы с российских IP. Разверните мини-relay из <code>deploy/gemini-relay</code> на Vercel (бесплатно, регион Франкфурт) или укажите прокси.</p>
-      <div class="cols cols--3">
-        <label>Адрес relay<input name="ai_gemini_base" value="<?= $v('ai.gemini_base') ?>" placeholder="https://my-relay.vercel.app"></label>
+    <div class="providers">
+      <article class="prov"><header><b>GigaChat</b><span class="tag">Сбер · бесплатно · из РФ</span></header>
+        <label>Ключ авторизации (Basic)<input type="password" name="ai_giga_key" placeholder="<?= e($secret('ai.giga_key')) ?>"></label>
+        <div class="cols"><label>Модель<select name="ai_giga_model"><?php foreach (\Relay\AI\Providers::MODELS['giga'] as $k => $l): ?><option value="<?= e($k) ?>" <?= $v('ai.giga_model') === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></label>
+        <label>Scope<input name="ai_giga_scope" value="<?= $v('ai.giga_scope') ?>" placeholder="GIGACHAT_API_PERS"></label></div>
+        <button type="button" class="btn btn--ghost btn--sm" data-ai-test="<?= e(url('panel/settings/ai-test?p=giga')) ?>">Проверить</button>
+      </article>
+      <article class="prov"><header><b>Cloudflare AI</b><span class="tag">бесплатный лимит</span></header>
+        <div class="cols"><label>Account ID<input type="password" name="ai_cf_account" placeholder="<?= e($secret('ai.cf_account')) ?>"></label>
+        <label>Токен<input type="password" name="ai_cf_token" placeholder="<?= e($secret('ai.cf_token')) ?>"></label></div>
+        <label>Модель<select name="ai_cf_model"><?php foreach (\Relay\AI\Providers::MODELS['cf'] as $k => $l): ?><option value="<?= e($k) ?>" <?= $v('ai.cf_model') === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></label>
+        <button type="button" class="btn btn--ghost btn--sm" data-ai-test="<?= e(url('panel/settings/ai-test?p=cf')) ?>">Проверить</button>
+      </article>
+      <article class="prov"><header><b>Gemini</b><span class="tag">Google · голос Kore</span></header>
+        <div class="cols"><label>Ключ<input type="password" name="ai_gemini_key" placeholder="<?= e($secret('ai.gemini_key')) ?>"></label>
+        <label>Модель<input name="ai_gemini_model" value="<?= $v('ai.gemini_model') ?>" placeholder="gemini-3.5-flash-lite"></label></div>
+        <div class="cols cols--3"><label>Relay<input name="ai_gemini_base" value="<?= $v('ai.gemini_base') ?>" placeholder="https://my-relay.vercel.app"></label>
         <label>Секрет relay<input type="password" name="ai_gemini_relay_secret" placeholder="<?= e($secret('ai.gemini_relay_secret')) ?>"></label>
-        <label>Прокси<input type="password" name="ai_proxy" placeholder="<?= e($secret('ai.proxy')) ?>"></label>
-      </div>
-    </details>
-    <details class="adv"><summary>Запасной провайдер (OpenAI-совместимый)</summary>
-      <div class="cols cols--3">
-        <label>Адрес API<input name="ai_base_url" value="<?= $v('ai.base_url') ?>" placeholder="https://api.deepseek.com/v1"></label>
+        <label>Прокси<input type="password" name="ai_proxy" placeholder="<?= e($secret('ai.proxy')) ?>"></label></div>
+        <button type="button" class="btn btn--ghost btn--sm" data-ai-test="<?= e(url('panel/settings/ai-test?p=gemini')) ?>">Проверить</button>
+      </article>
+      <article class="prov"><header><b>DeepSeek / OpenAI</b><span class="tag">OpenAI-совместимый</span></header>
+        <div class="cols cols--3"><label>Адрес API<input name="ai_base_url" value="<?= $v('ai.base_url') ?>" placeholder="https://api.deepseek.com/v1"></label>
         <label>Модель<input name="ai_model" value="<?= $v('ai.model') ?>" placeholder="deepseek-chat"></label>
-        <label>Ключ<input type="password" name="ai_key" placeholder="<?= e($secret('ai.key')) ?>"></label>
-      </div>
-    </details>
+        <label>Ключ<input type="password" name="ai_key" placeholder="<?= e($secret('ai.key')) ?>"></label></div>
+        <button type="button" class="btn btn--ghost btn--sm" data-ai-test="<?= e(url('panel/settings/ai-test?p=openai')) ?>">Проверить</button>
+      </article>
+      <article class="prov"><header><b>OpenRouter</b><span class="tag">бесплатные модели</span></header>
+        <div class="cols"><label>Ключ<input type="password" name="ai_or_key" placeholder="<?= e($secret('ai.or_key')) ?>"></label>
+        <label>Модель<input name="ai_or_model" value="<?= $v('ai.or_model') ?>" placeholder="openrouter/free"></label></div>
+        <button type="button" class="btn btn--ghost btn--sm" data-ai-test="<?= e(url('panel/settings/ai-test?p=or')) ?>">Проверить</button>
+      </article>
+    </div>
     <label>База знаний — что ИИ должен знать о продукте<textarea name="ai_knowledge" rows="6" placeholder="Тарифы, сроки, частые вопросы, куда эскалировать…"><?= $v('ai.knowledge') ?></textarea></label>
     <div class="row-gap"><button type="button" class="btn btn--ghost btn--sm" data-ai-test="<?= e(url('panel/settings/ai-test')) ?>">Проверить ИИ</button><output class="small muted" data-ai-out></output></div>
   </section>

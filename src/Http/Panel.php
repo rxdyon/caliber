@@ -269,6 +269,17 @@ final class Panel
             return;
         }
         $back = 'panel/tickets/' . $ticket['id'];
+        // Ownership lock: only the assignee (or a senior) answers, closes or sends templates. Notes stay open.
+        $note = $action === 'reply' && isset($_POST['internal']);
+        if (in_array($action, ['reply', 'macro', 'close'], true) && !$note && ($owner = Tickets::lockedBy($ticket, $agent))) {
+            $msg = Tickets::lockText($ticket, $owner);
+            if (Request::wantsJson()) {
+                Response::json(['error' => $msg], 423);
+                return;
+            }
+            Response::redirect($back, $msg);
+            return;
+        }
         switch ($action) {
             case 'reply':
                 $text = Request::input('text');
@@ -304,9 +315,25 @@ final class Panel
             case 'reopen':
                 DB::q("UPDATE tickets SET status = 'open', closed_at = NULL WHERE id = ?", [$ticket['id']]);
                 break;
+            case 'take':
+                Response::redirect($back, \Relay\Bot\TelegramBot::take($ticket, $agent, 'panel'));
+                return;
             case 'assign':
+                // operators may only take a free ticket or release their own; seniors may hand over anything
                 $to = (int) Request::input('agent_id');
-                DB::q('UPDATE tickets SET assignee_id = ? WHERE id = ?', [$to ?: null, $ticket['id']]);
+                $mine = (int) ($ticket['assignee_id'] ?? 0) === (int) $agent['id'];
+                if (!Agents::isSenior($agent) && !($mine && $to === 0) && !(!$ticket['assignee_id'] && $to === (int) $agent['id'])) {
+                    Response::redirect($back, 'Передавать тикеты могут менеджеры и выше');
+                    return;
+                }
+                if ($to && ($target = Agents::find($to))) {
+                    Tickets::assign($ticket, $target, $agent);
+                    \Relay\Domain\Desk::mirror($ticket, '🔁 <b>' . \Relay\Channels\Telegram::escape(Agents::publicName($target)) . '</b> теперь ведёт тикет (назначил(а) ' . \Relay\Channels\Telegram::escape($agent['name']) . ')', true, 'all');
+                } else {
+                    DB::q('UPDATE tickets SET assignee_id = NULL WHERE id = ?', [$ticket['id']]);
+                    \Relay\Domain\Desk::status(Tickets::find((int) $ticket['id']));
+                    \Relay\Domain\Desk::mirror($ticket, '↩ Тикет снова свободен', false, 'all');
+                }
                 break;
             case 'priority':
                 DB::q('UPDATE tickets SET priority = ? WHERE id = ?', [max(0, min(2, (int) Request::input('priority'))), $ticket['id']]);
@@ -470,6 +497,22 @@ final class Panel
             Response::redirect('panel/team', 'Откройте ссылку в Telegram в течение часа — аккаунт привяжется автоматически.');
             return;
         }
+        if (Request::input('op') === 'link_vk') {
+            $gid = (int) Settings::get('vk.group_id', '0');
+            if (!$gid || !Vk::enabled()) {
+                Response::redirect('panel/team', 'Сначала подключите сообщество VK в настройках.');
+                return;
+            }
+            $token = Invites::create('vklink', null, (int) $agent['id'], (int) $agent['id'], 1);
+            $_SESSION['new_link'] = ['telegram' => "https://vk.me/club{$gid}?ref=alink_{$token}", 'web' => null, 'link' => true, 'vk' => "/link {$token}"];
+            Response::redirect('panel/team', 'Откройте ссылку и напишите сообществу любое сообщение (или отправьте команду из блока ниже) — VK привяжется.');
+            return;
+        }
+        if (Request::input('op') === 'unlink_vk') {
+            DB::q('UPDATE agents SET vk_id = NULL WHERE id = ?', [$agent['id']]);
+            Response::redirect('panel/team', 'VK отвязан.');
+            return;
+        }
         if (Request::input('op') === 'unlink_telegram') {
             DB::q('UPDATE agents SET telegram_id = NULL WHERE id = ?', [$agent['id']]);
             Response::redirect('panel/team', 'Telegram отвязан.');
@@ -494,13 +537,13 @@ final class Panel
         'brand.name', 'brand.partner', 'support.hours',
         'telegram.bot_username', 'telegram.staff_chat', 'telegram.mode', 'telegram.api_base',
         'vk.group_id', 'vk.confirmation', 'vk.mode',
-        'ai.provider', 'ai.gemini_model', 'ai.gemini_base', 'ai.base_url', 'ai.model', 'ai.knowledge',
+        'ai.provider', 'ai.order', 'ai.giga_model', 'ai.giga_scope', 'ai.cf_model', 'ai.or_model', 'ai.gemini_model', 'ai.gemini_base', 'ai.base_url', 'ai.model', 'ai.knowledge',
         'voice.name', 'voice.style',
         'sla.minutes', 'sla.autoclose_hours',
         'legal.operator', 'legal.operator_short', 'legal.status', 'legal.inn', 'legal.email', 'legal.telegram', 'legal.site', 'legal.city',
     ];
-    private const FLAGS = ['ai.enabled' => false, 'voice.enabled' => false, 'voice.auto' => false, 'legal.consent_required' => true];
-    private const SECRETS = ['telegram.token', 'telegram.proxy', 'vk.token', 'vk.secret', 'ai.key', 'ai.gemini_key', 'ai.gemini_relay_secret', 'ai.proxy'];
+    private const FLAGS = ['ai.enabled' => false, 'voice.enabled' => false, 'voice.auto' => false, 'legal.consent_required' => true, 'ai.stream' => true, 'ai.proxy_all' => false, 'emoji.enabled' => true, 'cards.enabled' => true, 'telegram.private_topics' => false];
+    private const SECRETS = ['telegram.token', 'telegram.proxy', 'vk.token', 'vk.secret', 'ai.key', 'ai.gemini_key', 'ai.gemini_relay_secret', 'ai.proxy', 'ai.giga_key', 'ai.cf_account', 'ai.cf_token', 'ai.or_key'];
 
     public static function settings(): void
     {
@@ -550,6 +593,10 @@ final class Panel
             }
         }
         \Relay\Core\Kv::delete('ai.down_until');
+        foreach (array_keys(Assistant::NAMES) as $p) {
+            \Relay\Core\Kv::delete('ai.skip.' . $p);
+        }
+        \Relay\Core\Kv::delete('emoji.off_until');
         $notes = ['Настройки сохранены.'];
         if (trim((string) ($_POST['telegram_token'] ?? '')) !== '' || (string) Settings::get('telegram.mode', 'polling') !== $oldMode) {
             $notes[] = self::connectTelegram();
@@ -624,19 +671,27 @@ final class Panel
             return;
         }
         \Relay\Core\Kv::delete('ai.down_until');
-        $t = hrtime(true);
-        $answer = Assistant::answerWith('Ответь одним коротким предложением по-русски.', [['role' => 'user', 'content' => 'Скажи, что ты на связи.']]);
-        $ms = (int) ((hrtime(true) - $t) / 1e6);
-        [, $provider] = array_pad(explode('|', (string) \Relay\Core\Kv::get('ai.last_ok', '')), 2, '');
+        foreach (array_keys(Assistant::NAMES) as $p) {
+            \Relay\Core\Kv::delete('ai.skip.' . $p);
+        }
+        \Relay\Core\Kv::delete('emoji.off_until');
+        $only = (string) ($_GET['p'] ?? $_POST['p'] ?? '');
+        $list = $only !== '' && isset(Assistant::NAMES[$only]) ? [$only] : Assistant::providers();
+        $lines = [];
+        $okAny = false;
+        foreach ($list as $p) {
+            $t = hrtime(true);
+            $answer = Assistant::answerWith('Ответь одним коротким предложением по-русски.', [['role' => 'user', 'content' => 'Скажи, что ты на связи.']], $p);
+            $ms = (int) ((hrtime(true) - $t) / 1e6);
+            $okAny = $okAny || $answer !== null;
+            $lines[] = Assistant::NAMES[$p] . ($answer !== null ? " ✓ {$ms} мс" : ' ✗ ' . mb_substr((string) Assistant::$lastError, 0, 90));
+        }
+        $text = $lines ? implode(' · ', $lines) : 'Нет настроенных провайдеров';
         if (Request::wantsJson()) {
-            Response::json($answer
-                ? ['ok' => true, 'text' => "$provider · {$ms} мс: «" . mb_substr($answer, 0, 160) . '»']
-                : ['ok' => false, 'text' => 'Не ответил: ' . mb_substr((string) (Assistant::$lastError ?? 'нет провайдеров'), 0, 240)]);
+            Response::json(['ok' => $okAny, 'text' => $text]);
             return;
         }
-        Response::redirect('panel/settings#ai', $answer
-            ? "ИИ отвечает ($provider, {$ms} мс): «" . mb_substr($answer, 0, 120) . '»'
-            : 'ИИ не ответил: ' . mb_substr((string) (Assistant::$lastError ?? 'нет провайдеров'), 0, 200));
+        Response::redirect('panel/settings#ai', 'ИИ: ' . $text);
     }
 
     /** Synthesises a sample phrase with the chosen voice and returns OGG/Opus for the browser player. */
@@ -656,6 +711,64 @@ final class Panel
     }
 
     // ── reply templates ─────────────────────────────────────────────────
+
+    // ── bot scenario ────────────────────────────────────────────────────
+
+    public static function flow(): void
+    {
+        if (!$agent = self::guard('manager')) {
+            return;
+        }
+        $tree = \Relay\Domain\Flow::tree();
+        $sel = (int) ($_GET['n'] ?? 0);
+        $node = $sel ? \Relay\Domain\Flow::find($sel) : null;
+        $new = isset($_GET['add']) ? (int) $_GET['add'] : null;
+        $node ??= $new === null ? ($tree[0] ?? null) : null;
+        $totals = DB::row('SELECT SUM(views) v, SUM(helped) h, SUM(escalated) e FROM flow_nodes') ?? [];
+        self::page('flow', compact('tree', 'node', 'new', 'totals'), 'Сценарий бота');
+    }
+
+    public static function flowSave(): void
+    {
+        if (!$agent = self::guard('manager')) {
+            return;
+        }
+        $op = Request::input('op');
+        $id = (int) Request::input('id');
+        if ($op === 'up' || $op === 'down') {
+            \Relay\Domain\Flow::move($id, $op === 'up' ? -1 : 1);
+            Response::redirect('panel/flow?n=' . $id);
+            return;
+        }
+        if ($op === 'delete') {
+            $n = \Relay\Domain\Flow::find($id);
+            \Relay\Domain\Flow::delete($id);
+            Audit::log((int) $agent['id'], 'flow_deleted', (string) ($n['title'] ?? $id), Request::ip());
+            Response::redirect('panel/flow' . ($n && $n['parent_id'] ? '?n=' . $n['parent_id'] : ''), 'Удалено вместе с вложенными пунктами.');
+            return;
+        }
+        $saved = \Relay\Domain\Flow::save($_POST, $id ?: null);
+        Audit::log((int) $agent['id'], $id ? 'flow_updated' : 'flow_created', (string) Request::input('title'), Request::ip());
+        Response::redirect('panel/flow?n=' . $saved, 'Сохранено — бот уже показывает новую версию.');
+    }
+
+    /** Card preview for the editor (same renderer as the bot). */
+    public static function flowCard(string $id): void
+    {
+        if (!self::guard('manager')) {
+            return;
+        }
+        $n = \Relay\Domain\Flow::find((int) $id);
+        if (!$n) {
+            Response::error(404);
+            return;
+        }
+        $body = \Relay\Domain\Flow::body($n);
+        $spec = \Relay\Bot\Screens::card($n, 'ru', $n['parent_id'] ? (string) strtok(strip_tags(str_replace("\n", ' ', $body)), '.') : \Relay\Bot\Texts::get('flow.card_root', [], 'ru'));
+        header('Content-Type: image/jpeg');
+        header('Cache-Control: private, max-age=60');
+        echo \Relay\Render\Cards::bytes($spec);
+    }
 
     public static function macros(): void
     {

@@ -36,7 +36,7 @@ $crew = [['Алина', 'a7'], ['Марк', 'k2'], ['Соня', 'q9'], ['Иль�
       <a href="#team">Команда</a>
       <a href="#faq">Вопросы</a>
     </nav>
-    <a class="btn btn--glass btn--sm" href="<?= e(url('panel')) ?>" data-magnetic>Панель</a>
+    <a class="btn btn--glass btn--sm" href="<?= e(url('me')) ?>" data-magnetic>Кабинет</a>
   </div>
 </header>
 

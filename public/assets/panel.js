@@ -31,16 +31,16 @@
     document.querySelectorAll('.mgroup').forEach((g) => { g.hidden = !g.querySelector('.mcard:not([hidden])'); });
   }));
 
-  const aiBtn = $('[data-ai-test]');
-  aiBtn?.addEventListener('click', async () => {
-    const out = $('[data-ai-out]');
+  document.querySelectorAll('[data-ai-test]').forEach((aiBtn) => aiBtn.addEventListener('click', async () => {
+    let out = aiBtn.parentElement.querySelector('output');
+    if (!out) { out = document.createElement('output'); aiBtn.after(out); }
     aiBtn.disabled = true; out.textContent = 'Проверяю…'; out.className = 'small muted';
     try {
       const res = await fetch(aiBtn.dataset.aiTest, { method: 'POST', headers: { Accept: 'application/json', 'X-CSRF-Token': csrf } });
       const data = await res.json();
       out.textContent = data.text; out.className = `small ${data.ok ? 'ok' : 'warn'}`;
     } catch { out.textContent = 'Нет ответа от сервера'; } finally { aiBtn.disabled = false; }
-  });
+  }));
   const voiceBtn = $('[data-voice-test]');
   voiceBtn?.addEventListener('click', async () => {
     const player = $('[data-voice-out]'); const msg = $('[data-voice-msg]');
@@ -163,4 +163,36 @@
       if (data.draft) { textarea.value = data.draft; textarea.focus(); } else toast(data.error || 'ИИ недоступен');
     } catch { toast('ИИ недоступен'); } finally { draftBtn.disabled = false; draftBtn.textContent = label; }
   });
+})();
+
+// 2.1: theme toggle with a view transition, scenario editor live preview.
+(() => {
+  const btn = document.querySelector('[data-theme-toggle]');
+  btn && btn.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    const apply = () => { document.documentElement.dataset.theme = next; localStorage.setItem('relay-theme', next); };
+    document.startViewTransition ? document.startViewTransition(apply) : apply();
+  });
+
+  const form = document.querySelector('[data-flow-form]');
+  if (!form) return;
+  const show = () => {
+    const kind = (form.querySelector('[data-kind]:checked') || { value: 'menu' }).value;
+    form.querySelectorAll('[data-show]').forEach((el) => {
+      const on = el.dataset.show === kind;
+      el.hidden = !on;
+      el.querySelectorAll('input, select').forEach((i) => (i.disabled = !on));
+    });
+    const label = form.querySelector('[data-body-label]');
+    if (label) label.textContent = { ticket: 'Подсказка перед вопросом', answer: 'Готовый ответ', menu: 'Текст экрана', ai: 'Подпись', link: 'Подпись', action: 'Подпись' }[kind] || 'Текст';
+  };
+  form.addEventListener('change', show);
+  show();
+  const t = form.querySelector('[data-preview-title]'), b = form.querySelector('[data-preview-body]');
+  const pt = document.querySelector('[data-pv-title]'), pb = document.querySelector('[data-pv-body]');
+  const emoji = form.querySelector('[name="emoji"]');
+  const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const safe = (s) => esc(s).replace(/&lt;(\/?)(b|i|u|s|code)&gt;/g, '<$1$2>');
+  const sync = () => { if (pt) pt.textContent = ((emoji && emoji.value) ? emoji.value + ' ' : '') + t.value; if (pb) pb.innerHTML = safe(b.value); };
+  [t, b, emoji].forEach((el) => el && el.addEventListener('input', sync));
 })();

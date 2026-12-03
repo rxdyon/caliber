@@ -10,7 +10,7 @@ use Relay\Core\DB;
 
 final class Tickets
 {
-    public const CATEGORIES = ['question', 'bug', 'complaint', 'ai'];
+    public const CATEGORIES = ['question', 'bug', 'complaint', 'ai', 'payment', 'account', 'idea'];
 
     public static function find(int $id): ?array
     {
@@ -39,12 +39,16 @@ final class Tickets
                 'priority'   => $category === 'complaint' ? 1 : 0,
                 'subject'    => self::subjectFrom($firstMessage),
                 'last_customer_at' => date('Y-m-d H:i:s'),
+                'flow_path'  => ($contact['flow_path'] ?? null) ?: null,
             ]);
             self::insertMessage($id, 'contact', $firstMessage, $via, null, $attachments);
             return $id;
         });
         $ticket = self::find($id);
-        StaffDesk::announce($ticket, $contact, $firstMessage, true, $attachments);
+        if (!empty($contact['flow_path'])) {
+            Contacts::update((int) $contact['id'], ['flow_path' => null]);
+        }
+        Desk::announce($ticket, $contact, $firstMessage, true, $attachments);
         return $ticket;
     }
 
@@ -54,7 +58,7 @@ final class Tickets
         self::insertMessage((int) $ticket['id'], 'contact', $text, $via, null, $attachments);
         DB::q("UPDATE tickets SET status = 'open', closed_at = NULL, last_customer_at = NOW() WHERE id = ?", [$ticket['id']]);
         $ticket['status'] = 'open';
-        StaffDesk::announce($ticket, $contact, $text, false, $attachments);
+        Desk::announce($ticket, $contact, $text, false, $attachments);
         return $ticket;
     }
 
@@ -68,26 +72,26 @@ final class Tickets
         $contact = Contacts::find((int) $ticket['contact_id']);
         $messageId = self::insertMessage((int) $ticket['id'], 'agent', $text, $via, (int) $agent['id'], $media, $internal);
         if ($internal) {
-            if ($via === 'panel') {
-                StaffDesk::mirror($ticket, '📝 <b>' . Telegram::escape($agent['name']) . '</b> (заметка): ' . Telegram::escape($text));
-            }
+            Desk::mirror($ticket, '📝 <b>' . Telegram::escape(Agents::publicName($agent)) . '</b> (заметка): ' . Telegram::escape($text), false, $via);
             return $messageId;
         }
 
+        $wasFree = empty($ticket['assignee_id']);
         DB::q(
             "UPDATE tickets SET status = 'pending', first_reply_at = COALESCE(first_reply_at, NOW()),
                     assignee_id = COALESCE(assignee_id, ?) WHERE id = ?",
             [$agent['id'], $ticket['id']]
         );
+        if ($wasFree) {
+            Desk::status(self::find((int) $ticket['id']));
+        }
         $html = Texts::get('reply.prefix', ['agent' => Telegram::escape($agent['name']), 'no' => Agents::tag($agent)], $contact['lang'])
             . ($text !== '' ? "\n" . Telegram::escape($text) : '');
         $delivered = Delivery::toContact($contact, $html, [], $messageId, $media);
         if (!$delivered) {
             DB::q('UPDATE messages SET delivered = 0 WHERE id = ?', [$messageId]);
         }
-        if ($via === 'panel') {
-            StaffDesk::mirror($ticket, '↩️ <b>' . Telegram::escape(Agents::publicName($agent)) . '</b>: ' . Telegram::escape($text));
-        }
+        Desk::mirror($ticket, '↩️ <b>' . Telegram::escape(Agents::publicName($agent)) . '</b>: ' . Telegram::escape($text), false, $via);
         return $messageId;
     }
 
@@ -114,12 +118,39 @@ final class Tickets
         if ($notify && $contact) {
             Delivery::toContact($contact, Texts::get('ticket.closed', ['id' => $ticket['public_id']], $contact['lang']), self::ratingButtons($ticket, $contact));
         }
-        StaffDesk::closed($ticket, $agent);
+        Desk::closed($ticket, $agent);
     }
 
-    public static function assign(array $ticket, array $agent): void
+    public static function assign(array $ticket, array $agent, ?array $by = null): void
     {
         DB::q('UPDATE tickets SET assignee_id = ? WHERE id = ?', [$agent['id'], $ticket['id']]);
+        if ((int) ($ticket['assignee_id'] ?? 0) !== (int) $agent['id']) {
+            $note = $by && (int) $by['id'] !== (int) $agent['id']
+                ? '🔁 ' . $by['name'] . ' передал(а) тикет → ' . $agent['name']
+                : '🙋 ' . $agent['name'] . ' взял(а) тикет';
+            self::insertMessage((int) $ticket['id'], 'system', $note, 'system', (int) $agent['id']);
+            Desk::status(self::find((int) $ticket['id']));
+        }
+    }
+
+    /**
+     * Ownership lock: who may answer / close this ticket.
+     * Free ticket — anyone; taken — only the assignee, plus seniors (manager, admin, owner).
+     * Returns null when allowed, otherwise the agent who leads the ticket.
+     */
+    public static function lockedBy(array $ticket, array $agent): ?array
+    {
+        $owner = (int) ($ticket['assignee_id'] ?? 0);
+        if ($owner === 0 || $owner === (int) $agent['id'] || Agents::isSenior($agent)) {
+            return null;
+        }
+        return Agents::find($owner) ?: null;
+    }
+
+    /** Text for a blocked attempt, the same in Telegram, VK and the panel. */
+    public static function lockText(array $ticket, array $owner): string
+    {
+        return '🔒 #' . $ticket['public_id'] . ' ведёт ' . Agents::publicName($owner) . '. Можно оставить заметку (//текст) или попросить старшего передать тикет.';
     }
 
     public static function rate(array $ticket, int $score): bool

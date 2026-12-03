@@ -13,7 +13,7 @@ final class Settings
     private static ?array $cache = null;
 
     /** Secret keys: the panel only shows whether they are set. */
-    public const SECRET = ['telegram.token', 'telegram.secret', 'telegram.proxy', 'vk.token', 'vk.secret', 'ai.key', 'ai.gemini_key', 'ai.gemini_relay_secret', 'ai.proxy'];
+    public const SECRET = ['telegram.token', 'telegram.secret', 'telegram.proxy', 'vk.token', 'vk.secret', 'ai.key', 'ai.gemini_key', 'ai.gemini_relay_secret', 'ai.proxy', 'ai.giga_key', 'ai.cf_account', 'ai.cf_token', 'ai.or_key'];
 
     public static function get(string $key, mixed $default = null): mixed
     {
