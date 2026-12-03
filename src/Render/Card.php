@@ -17,7 +17,7 @@ final class Card
 {
     public const W = 1280;
     public const H = 640;
-    public const VERSION = 'c4';
+    public const VERSION = 'c5';
 
     /** [main, second, deep] */
     public const TONES = [
@@ -77,6 +77,21 @@ final class Card
         return $rc === 0 && is_file($out . '.part.mp4') && rename($out . '.part.mp4', $out);
     }
 
+    /**
+     * GIF for VK from the rendered MP4: 640 px, 15 fps, one shared 128-colour palette (diff mode keeps it
+     * small, ~0.6–1.5 MB). VK plays GIF documents inline and on loop, like Telegram animations.
+     */
+    public static function gif(string $mp4, string $out): bool
+    {
+        $ff = \Relay\AI\Voice::ffmpeg();
+        if ($ff === null || !is_file($mp4)) {
+            return false;
+        }
+        $vf = 'fps=15,scale=640:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle';
+        exec(escapeshellarg($ff) . ' -y -loglevel error -i ' . escapeshellarg($mp4) . ' -filter_complex ' . escapeshellarg($vf) . ' -loop 0 ' . escapeshellarg($out . '.part.gif') . ' 2>&1', $log, $rc);
+        return $rc === 0 && is_file($out . '.part.gif') && rename($out . '.part.gif', $out);
+    }
+
     /** Static layer (background, texts) and the hero sprite drawn per frame. */
     private static function compose(array $c): array
     {
@@ -121,7 +136,12 @@ final class Card
             $y += 56;
         }
         if (!empty($c['big'])) {
-            imagettftext($im, 92, 0, $x - 4, $y + 88, $white, self::font('Unbounded-Bold'), (string) $c['big']);
+            // keep the big line clear of the hero on the right (orb starts at x≈840)
+            $bs = 92;
+            while ($bs > 56 && self::width((string) $c['big'], $bs, 'Unbounded-Bold') > 720) {
+                $bs -= 4;
+            }
+            imagettftext($im, $bs, 0, $x - 4, $y + 88, $white, self::font('Unbounded-Bold'), (string) $c['big']);
             $y += 120;
         }
         $maxW = 700;

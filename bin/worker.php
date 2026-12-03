@@ -38,6 +38,10 @@ $task('autoclose', static fn() => Sla::autoClose());
 if (Kv::once('staff_refresh', 600)) {
     $task('staff', static fn() => StaffDesk::refresh());
 }
+if (Kv::once('kv_gc', 3600)) {
+    // VK card → GIF swap markers live a day (VK lets bots edit messages for 24 h only)
+    \Relay\Core\DB::q("DELETE FROM kv WHERE k LIKE 'vk.card.%' AND updated_at < NOW() - INTERVAL 1 DAY");
+}
 if (Kv::once('consent_purge', 86400)) {
     $task('purge', static function () {
         $n = Consent::purge();

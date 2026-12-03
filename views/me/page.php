@@ -140,6 +140,7 @@ $view = $contact && ($pick || !$tickets) ? 'chat' : 'list';
           </small>
         </div>
         <span class="cx-pill cx-pill--<?= $st[$open['status']][1] ?>" data-status><?= $st[$open['status']][0] ?></span>
+        <?php if (!$closed): ?><form method="post" action="<?= e(url('me/end')) ?>" class="cx-end"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><input type="hidden" name="ticket" value="<?= e($open['public_id']) ?>"><button class="cx-end__btn" title="Завершить диалог" data-confirm="Завершить диалог? Если вопрос вернётся — просто напишите снова.">Завершить</button></form><?php endif; ?>
       <?php else: ?>
         <div class="cx-bar__info"><b>Новое обращение</b><small>Ответ придёт сюда и в <?= e($chan[$contact['channel']] ?? 'мессенджер') ?></small></div>
       <?php endif; ?>

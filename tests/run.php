@@ -346,5 +346,33 @@ check('metrics: Prometheus text', str_contains(\Relay\Domain\Status::metrics(), 
 $ins = \Relay\Domain\Stats::insights(28);
 check('insights: heatmap 7×24', count($ins['heat']) === 7 && count($ins['heat'][0]) === 24);
 
+echo "Engine 2.3: user commands, VK personal desk, hand to AI\n";
+$cl = \Relay\AI\Assistant::clean('Проверьте: 1) откройте настройки; 2) нажмите «Оплата»; 3) обновите страницу.');
+check('AI reply: inline numbering becomes one step per line', substr_count($cl, "\n") >= 2, $cl);
+Consent::give(Contacts::resolve('telegram', '555', 'Petr', 'petr', 'ru'), 'test');
+$tg(['from' => $customer, 'chat' => ['id' => 555, 'type' => 'private'], 'text' => 'Ещё вопрос по заказу']);
+$act = Tickets::activeFor((int) DB::val("SELECT id FROM contacts WHERE channel = 'telegram' AND external_id = '555'"));
+Http::$sent = [];
+$tg(['from' => $customer, 'chat' => ['id' => 555, 'type' => 'private'], 'text' => '/status']);
+check('/status tells the customer where the ticket is', $act && str_contains((string) (lastBody('sendMessage')['text'] ?? ''), $act['public_id']));
+check('keyboard offers «Завершить диалог» while a dialog is open', str_contains(json_encode(lastBody('sendMessage')['reply_markup'] ?? '', JSON_UNESCAPED_UNICODE), 'Завершить диалог'));
+$tg(['from' => $customer, 'chat' => ['id' => 555, 'type' => 'private'], 'text' => '/end']);
+check('/end: the customer closes the dialog themselves', $act && Tickets::find((int) $act['id'])['status'] === 'closed');
+$vo = Tickets::find((int) $vo['id']);
+$a501 = Agents::byVk(501);
+DB::q("UPDATE tickets SET status = 'open', assignee_id = NULL WHERE id = ?", [$vo['id']]);
+Http::$sent = [];
+Kv::delete('vk.dm.t.' . $vo['id']);
+Tickets::assign(Tickets::find((int) $vo['id']), $a501);
+check('VK personal desk: taken ticket is handed to the agent dialog', (bool) array_filter(sentTo('messages.send'), static fn($r) => str_contains((string) $r['body'], 'peer_ids=501') && str_contains(urldecode((string) $r['body']), 'теперь ваш')));
+Http::$sent = [];
+VkBot::handle(['type' => 'message_new', 'object' => ['message' => ['from_id' => 501, 'peer_id' => 501, 'text' => 'Ответ из лички', 'conversation_message_id' => 77, 'id' => 77]]]);
+check('…the agent answers from the dialog, it reaches the customer', (bool) array_filter(sentTo('messages.send'), static fn($r) => str_contains((string) $r['body'], 'peer_id=9&') && str_contains(urldecode((string) $r['body']), 'Ответ из лички')));
+Http::$sent = [];
+VkBot::handle(['type' => 'message_new', 'object' => ['message' => ['from_id' => 9, 'peer_id' => 9, 'text' => 'Клиент пишет дальше', 'conversation_message_id' => 78, 'id' => 78]]]);
+check('…customer follow-ups go to the dialog, not the conversation', (bool) array_filter(sentTo('messages.send'), static fn($r) => str_contains((string) $r['body'], 'peer_ids=501')) && !array_filter(sentTo('messages.send'), static fn($r) => str_contains((string) $r['body'], 'peer_ids=2000000001') && str_contains(urldecode((string) $r['body']), 'Клиент пишет дальше')));
+$err = Tickets::handToAi(Tickets::find((int) $vo['id']), $a501, 'panel');
+check('hand to AI: closes the ticket and switches the customer (or explains why not)', \Relay\AI\Assistant::enabled() ? $err === '' && Tickets::find((int) $vo['id'])['status'] === 'closed' && Contacts::find((int) $vo['contact_id'])['mode'] === 'ai' : $err !== '');
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

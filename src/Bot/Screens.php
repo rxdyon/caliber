@@ -287,16 +287,20 @@ final class Screens
     {
         $peer = (int) $contact['external_id'];
         $kb = self::vkKeyboard($screen['rows']);
-        $att = Cards::enabled() ? Cards::vkAttachment($peer, $screen['card']) : null;
+        $swap = false;
+        $att = Cards::enabled() ? Cards::vkAttachment($peer, $screen['card'], $swap) : null;
         if ($edit) {
             $res = Vk::call('messages.edit', array_filter([
                 'peer_id' => $peer, 'conversation_message_id' => $edit, 'message' => Vk::plain($screen['html']),
                 'keyboard' => json_encode($kb, JSON_UNESCAPED_UNICODE), 'attachment' => $att, 'dont_parse_links' => 1, 'keep_forward_messages' => 1,
             ], static fn($v) => $v !== null));
             if (isset($res['response'])) {
+                $swap ? Cards::vkSwapLater($peer, $edit, $screen['card'], $screen['html'], $kb, true)
+                      : \Relay\Core\Kv::set("vk.card.$peer.c$edit", Cards::hash($screen["card"]));
                 return;
             }
         }
-        Vk::send($peer, $screen['html'], $kb, $att);
+        $mid = Vk::send($peer, $screen['html'], $kb, $att);
+        $swap && $mid && Cards::vkSwapLater($peer, $mid, $screen['card'], $screen['html'], $kb);
     }
 }

@@ -30,8 +30,9 @@
   }
 
   /* live clock + dashboard pulse */
-  const clock = document.querySelector('[data-clock]');
-  if (clock) setInterval(() => { clock.textContent = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' }); }, 15000);
+  const clocks = document.querySelectorAll('[data-clock]');
+  const tick = () => { const t = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' }); clocks.forEach((c) => { c.textContent = t; }); };
+  if (clocks.length) { tick(); setInterval(tick, 15000); }
   const pulseUrl = document.querySelector('[data-pulse-url]');
   const ago = (ts) => { const s = Math.max(0, Date.now() / 1000 - ts); return s < 60 ? 'только что' : s < 3600 ? Math.floor(s / 60) + ' мин назад' : s < 86400 ? Math.floor(s / 3600) + ' ч назад' : Math.floor(s / 86400) + ' дн назад'; };
   if (pulseUrl) {
@@ -138,7 +139,7 @@
 
   /* shortcuts */
   let g = 0, cursor = -1;
-  const rows = () => [...document.querySelectorAll('.main .rows .row, .main .table tbody tr')];
+  const rows = () => [...document.querySelectorAll('.main .q-item, .main .rows .row, .main .table tbody tr')];
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); dlg?.open ? close() : open(); return; }
     if (typing(e.target) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
@@ -149,7 +150,8 @@
       if (to !== undefined) { location.href = base + to; return; }
     }
     if (k === 'g') { g = Date.now(); return; }
-    if (k === '/') { e.preventDefault(); open(); return; }
+    if (k === '/') { e.preventDefault(); const qs = document.querySelector('[data-q-search]'); qs ? (qs.focus(), qs.select()) : open(); return; }
+    if (k === 'i' && document.querySelector('[data-info-toggle]')) { document.querySelector('[data-info-toggle]').click(); return; }
     if (k === '?') { help(); return; }
     if (k === 'j' || k === 'k') {
       const r = rows(); if (!r.length) return;
@@ -162,4 +164,55 @@
     if (k === 'r') { const t = document.querySelector('.composer textarea, textarea[name="text"]'); if (t) { e.preventDefault(); t.focus(); } return; }
     if (k === 'Escape') { const b = document.querySelector('.head .back'); b && (location.href = b.href); }
   });
+  /* inbox: live queue, active item in view, info pane toggle, top bar counters */
+  const ql = document.querySelector('[data-queue]');
+  if (ql) {
+    const act = ql.querySelector('.q-item.is-active');
+    act && act.scrollIntoView({ block: 'center' });
+    const all = [...ql.querySelectorAll('.q-item')]; cursor = act ? all.indexOf(act) : -1;
+    let html = ql.innerHTML, qbusy = false;
+    const refresh = async () => {
+      if (qbusy || document.hidden) return; qbusy = true;
+      try {
+        const r = await fetch(`${ql.dataset.queue}?active=${ql.dataset.active}`, { cache: 'no-store', headers: { 'X-Requested-With': 'fetch' } });
+        if (!r.ok) return;
+        const next = await r.text();
+        if (next !== html) {
+          const known = new Set([...ql.querySelectorAll('.q-item')].map((x) => x.dataset.id));
+          ql.innerHTML = html = next;
+          ql.querySelectorAll('.q-item').forEach((x) => { x.style.animation = 'none'; if (!known.has(x.dataset.id)) x.classList.add('is-new'); });
+          const n = document.querySelector('[data-q-count]'); if (n) n.textContent = ql.querySelectorAll('.q-item').length;
+        }
+      } catch { /* retry next tick */ } finally { qbusy = false; }
+    };
+    setInterval(refresh, 8000);
+    document.addEventListener('visibilitychange', refresh);
+  }
+  const it = document.querySelector('[data-info-toggle]');
+  if (it) {
+    const key = 'relay-info';
+    const set = (on) => { document.body.classList.toggle('info-off', !on); localStorage.setItem(key, on ? '1' : '0'); };
+    if (localStorage.getItem(key) === '0') document.body.classList.add('info-off');
+    const narrow = matchMedia('(max-width: 1280px)');
+    it.addEventListener('click', () => narrow.matches ? document.body.classList.toggle('info-open') : set(document.body.classList.contains('info-off')));
+    document.addEventListener('click', (e) => { if (document.body.classList.contains('info-open') && !e.target.closest('.info, [data-info-toggle]')) document.body.classList.remove('info-open'); });
+  }
+  if (!pulseUrl && document.querySelector('[data-pulse-top]')) {
+    const top = async () => {
+      if (document.hidden) return;
+      try {
+        const r = await fetch(base + '/pulse', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        if (!r.ok) return;
+        const p = await r.json();
+        for (const k of ['open', 'unassigned']) document.querySelectorAll(`[data-pulse-top="${k}"]`).forEach((el) => { if (el.textContent !== String(p[k])) { el.textContent = p[k]; el.parentElement.classList.remove('is-bump'); void el.offsetWidth; el.parentElement.classList.add('is-bump'); } });
+        const badge = document.querySelector('[data-open-count]'); if (badge) badge.textContent = p.open || '';
+      } catch { /* offline */ }
+    };
+    setInterval(top, 15000);
+  } else if (pulseUrl) {
+    // the dashboard pulse already runs: mirror its numbers into the top bar
+    new MutationObserver(() => {
+      for (const k of ['open', 'unassigned']) { const src = document.querySelector(`[data-pulse="${k}"]`), dst = document.querySelector(`[data-pulse-top="${k}"]`); if (src && dst) dst.textContent = src.dataset.to || src.textContent; }
+    }).observe(document.querySelector('.main'), { subtree: true, childList: true, characterData: true });
+  }
 })();

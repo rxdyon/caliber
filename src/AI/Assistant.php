@@ -68,7 +68,8 @@ final class Assistant
         $knowledge = trim((string) Settings::get('ai.knowledge', ''));
         $system = match ($mode) {
             'draft' => "Ты помогаешь оператору поддержки {$brand}. Напиши вежливый, конкретный черновик ответа клиенту на его языке, 2–5 предложений. "
-                . 'Без приветствия-шаблона, без подписи, без markdown. Если нужен шаг-за-шагом — нумерованный список строками «1) …».',
+                . 'Один готовый ответ, а не варианты. Обычный связный текст, предложения не нумеруй. Без подписи и markdown. '
+                . 'Список — только если это реальные шаги инструкции, каждый пункт с новой строки «1) …».',
             'summary' => 'Сожми переписку поддержки в 1–2 предложения для оператора: суть проблемы и что уже сделано. Без markdown.',
             default => "Ты — ИИ-помощник поддержки {$brand}. Отвечай коротко (до 6 предложений), по делу, дружелюбно, на языке клиента, без markdown. "
                 . 'Если не уверен или вопрос про оплату, возврат, аккаунт, персональные данные или жалобу — честно скажи и предложи нажать «Позвать оператора». Не выдумывай факты, цены и сроки.',
@@ -145,6 +146,12 @@ final class Assistant
     {
         $text = (string) preg_replace('~<think>.*?</think>\s*~s', '', $text);
         $text = (string) preg_replace(['/\*\*(.+?)\*\*/u', '/^#+\s*/mu', '/^\s*[\*\-]\s+/mu'], ['$1', '', '• '], $text);
-        return trim($text);
+        // models sometimes number plain sentences in one line: "1) Привет! 2) Уточните… 3) …" — that is prose, not steps
+        if (preg_match('~^\s*1[.)]\s~u', $text) && !str_contains(trim($text), "\n") && preg_match('~\s2[.)]\s~u', $text)) {
+            $text = (string) preg_replace('~(^|\s)\d{1,2}[.)]\s+~u', '$1', $text);
+        } elseif (preg_match_all('~[^\n]\s+(\d{1,2})\)\s~u', $text) >= 2) {
+            $text = (string) preg_replace('~([^\n])\s+(\d{1,2})\)\s~u', "$1\n$2) ", $text); // inline steps → one per line
+        }
+        return trim((string) preg_replace('~[ \t]{2,}~u', ' ', $text));
     }
 }

@@ -169,3 +169,4 @@
     if (p) p.textContent = r.ok ? (score >= 4 ? 'Спасибо! Рады, что помогли.' : 'Спасибо, учтём и станем лучше.') : 'Оценка уже сохранена.';
   }));
 })();
+document.addEventListener('submit', (e) => { const b = e.submitter; if (b?.dataset.confirm && !confirm(b.dataset.confirm)) e.preventDefault(); });

@@ -18,6 +18,9 @@ final class Keyboards
         if (Assistant::enabled()) {
             $rows[1][] = ['ai', 'secondary'];
         }
+        if (!empty($contact['id']) && \Relay\Domain\Tickets::activeFor((int) $contact['id'])) {
+            $rows[] = [['end', 'negative']]; // a dialog is in progress: let the customer finish it themselves
+        }
         return self::build($contact, $rows);
     }
 

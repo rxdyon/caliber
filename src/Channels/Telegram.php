@@ -181,13 +181,23 @@ final class Telegram
     {
         self::call('setMyCommands', ['scope' => ['type' => 'all_private_chats'], 'language_code' => 'ru', 'commands' => [
             ['command' => 'start', 'description' => 'Главное меню'],
+            ['command' => 'status', 'description' => 'Что с моим обращением'],
+            ['command' => 'end', 'description' => 'Завершить диалог'],
+            ['command' => 'ai', 'description' => 'Спросить ИИ-помощника'],
+            ['command' => 'operator', 'description' => 'Позвать оператора'],
             ['command' => 'tickets', 'description' => 'Мои обращения'],
+            ['command' => 'help', 'description' => 'Все команды'],
             ['command' => 'terms', 'description' => 'Документы и персональные данные'],
             ['command' => 'revoke', 'description' => 'Отозвать согласие на обработку данных'],
         ]]);
         self::call('setMyCommands', ['scope' => ['type' => 'all_private_chats'], 'commands' => [
             ['command' => 'start', 'description' => 'Main menu'],
+            ['command' => 'status', 'description' => 'My request status'],
+            ['command' => 'end', 'description' => 'End the chat'],
+            ['command' => 'ai', 'description' => 'Ask the AI assistant'],
+            ['command' => 'operator', 'description' => 'Talk to an agent'],
             ['command' => 'tickets', 'description' => 'My requests'],
+            ['command' => 'help', 'description' => 'All commands'],
             ['command' => 'terms', 'description' => 'Documents and personal data'],
             ['command' => 'revoke', 'description' => 'Withdraw consent'],
         ]]);
@@ -195,6 +205,8 @@ final class Telegram
             ['command' => 'help', 'description' => 'Как работать с тикетами'],
             ['command' => 'stats', 'description' => 'Сводка за 7 дней'],
             ['command' => 'close', 'description' => 'Закрыть тикет'],
+            ['command' => 'toai', 'description' => 'Передать диалог ИИ-помощнику'],
+            ['command' => 'next', 'description' => 'Взять следующий свободный'],
             ['command' => 'agents', 'description' => 'Команда'],
             ['command' => 'invite', 'description' => 'Пригласить сотрудника'],
             ['command' => 'bind', 'description' => 'Сделать группу пультом поддержки'],

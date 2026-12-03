@@ -143,6 +143,17 @@ final class Me
     }
 
     /** Star rating of a closed request from the cabinet. */
+    /** The customer ends their dialog from the cabinet. */
+    public static function end(): void
+    {
+        $contact = CustomerAuth::current();
+        $t = $contact && self::checkCsrf() ? Tickets::findByPublicId((string) ($_POST['ticket'] ?? '')) : null;
+        if ($t && (int) $t['contact_id'] === (int) $contact['id'] && $t['status'] !== 'closed') {
+            Tickets::endByCustomer($t, $contact);
+        }
+        Response::redirect('me?t=' . rawurlencode((string) ($t['public_id'] ?? '')), $t ? 'Диалог завершён — оцените, пожалуйста, ответ' : null);
+    }
+
     public static function rate(): void
     {
         $contact = CustomerAuth::current();

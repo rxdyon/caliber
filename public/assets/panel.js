@@ -91,7 +91,8 @@
   const internal = $('[data-internal]', form);
   internal?.addEventListener('change', () => form.classList.toggle('is-note', internal.checked));
   textarea.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); form.requestSubmit(); }
+    // Enter sends, Shift+Enter is a new line (as in messengers); IME composition is left alone
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
   });
 
   form.addEventListener('submit', async (event) => {

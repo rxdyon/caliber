@@ -223,39 +223,74 @@ final class Panel
         Response::json($out);
     }
 
+    /** Filters for the inbox: from the query string, or the last ones remembered in a cookie. */
+    private static function filters(bool $fromQuery): array
+    {
+        $src = $_GET;
+        if (!$fromQuery) {
+            parse_str((string) ($_COOKIE['relay_q'] ?? ''), $src);
+        }
+        $f = [
+            'status'  => in_array($src['status'] ?? '', ['open', 'pending', 'closed', 'all'], true) ? $src['status'] : 'open',
+            'channel' => in_array($src['channel'] ?? '', ['telegram', 'vk', 'web'], true) ? $src['channel'] : '',
+            'mine'    => !empty($src['mine']),
+            'free'    => !empty($src['free']),
+            'q'       => mb_substr(trim((string) ($src['q'] ?? '')), 0, 80),
+        ];
+        if ($fromQuery && !headers_sent()) {
+            setcookie('relay_q', http_build_query(array_filter($f)), ['expires' => time() + 86400 * 30, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax', 'secure' => ($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https']);
+        }
+        return $f;
+    }
+
+    private static function queue(array $agent, array $f): array
+    {
+        $where = ['1 = 1'];
+        $args = [];
+        if ($f['status'] !== 'all') { $where[] = 't.status = ?'; $args[] = $f['status']; }
+        if ($f['channel'] !== '')   { $where[] = 'c.channel = ?'; $args[] = $f['channel']; }
+        if ($f['mine'])             { $where[] = 't.assignee_id = ?'; $args[] = $agent['id']; }
+        if ($f['free'])             { $where[] = 't.assignee_id IS NULL'; }
+        if ($f['q'] !== '') {
+            $q = $f['q'];
+            $where[] = '(t.public_id = ? OR t.subject LIKE ? OR c.name LIKE ? OR c.username LIKE ?)';
+            array_push($args, strtoupper(ltrim($q, '#')), "%$q%", "%$q%", "%$q%");
+        }
+        $order = $f['status'] === 'open' ? 't.priority DESC, t.last_message_at ASC' : 't.last_message_at DESC';
+        return DB::all(
+            'SELECT t.*, c.name contact_name, c.username, c.channel, a.name assignee_name, a.number assignee_number,
+                    (SELECT body FROM messages m WHERE m.ticket_id = t.id AND m.is_internal = 0 ORDER BY m.id DESC LIMIT 1) last_body,
+                    (SELECT author FROM messages m WHERE m.ticket_id = t.id AND m.is_internal = 0 ORDER BY m.id DESC LIMIT 1) last_author
+             FROM tickets t JOIN contacts c ON c.id = t.contact_id LEFT JOIN agents a ON a.id = t.assignee_id
+             WHERE ' . implode(' AND ', $where) . " ORDER BY $order LIMIT 100",
+            $args
+        );
+    }
+
     public static function tickets(): void
     {
         if (!$agent = self::guard()) {
             return;
         }
-        $status = in_array($_GET['status'] ?? '', ['open', 'pending', 'closed', 'all'], true) ? $_GET['status'] : 'open';
-        $channel = in_array($_GET['channel'] ?? '', ['telegram', 'vk', 'web'], true) ? $_GET['channel'] : '';
-        $mine = isset($_GET['mine']);
-        $q = Request::input('q');
+        $f = self::filters(true);
+        self::page('tickets', ['rows' => self::queue($agent, $f), 'f' => $f, 'activeId' => 0], 'Тикеты');
+    }
 
-        $where = ['1 = 1'];
-        $args = [];
-        if ($status !== 'all') { $where[] = 't.status = ?'; $args[] = $status; }
-        if ($channel !== '')   { $where[] = 'c.channel = ?'; $args[] = $channel; }
-        if ($mine)             { $where[] = 't.assignee_id = ?'; $args[] = $agent['id']; }
-        if ($q !== '') {
-            $where[] = '(t.public_id = ? OR t.subject LIKE ? OR c.name LIKE ? OR c.username LIKE ?)';
-            array_push($args, strtoupper(ltrim($q, '#')), "%$q%", "%$q%", "%$q%");
+    /** Live refresh of the inbox list (HTML fragment). */
+    public static function queueFragment(): void
+    {
+        if (!$agent = self::guard()) {
+            return;
         }
-        $order = $status === 'open' ? 't.priority DESC, t.last_message_at ASC' : 't.last_message_at DESC';
-        $rows = DB::all(
-            'SELECT t.*, c.name contact_name, c.username, c.channel, a.name assignee_name,
-                    (SELECT body FROM messages m WHERE m.ticket_id = t.id AND m.is_internal = 0 ORDER BY m.id DESC LIMIT 1) last_body
-             FROM tickets t JOIN contacts c ON c.id = t.contact_id LEFT JOIN agents a ON a.id = t.assignee_id
-             WHERE ' . implode(' AND ', $where) . " ORDER BY $order LIMIT 100",
-            $args
-        );
-        self::page('tickets', compact('rows', 'status', 'channel', 'mine', 'q'), 'Тикеты');
+        $f = self::filters(false);
+        header('Cache-Control: no-store');
+        header('Content-Type: text/html; charset=utf-8');
+        echo View::render('panel/_queue_items', ['rows' => self::queue($agent, $f), 'activeId' => (int) ($_GET['active'] ?? 0)]);
     }
 
     public static function ticket(string $id): void
     {
-        if (!self::guard()) {
+        if (!$agent = self::guard()) {
             return;
         }
         $ticket = Tickets::find((int) $id);
@@ -265,7 +300,11 @@ final class Panel
         }
         $contact = Contacts::find((int) $ticket['contact_id']);
         $history = DB::all('SELECT id, public_id, status, subject, created_at FROM tickets WHERE contact_id = ? AND id <> ? ORDER BY id DESC LIMIT 8', [$contact['id'], $ticket['id']]);
+        $f = self::filters(false);
         self::page('ticket', [
+            'rows'     => self::queue($agent, $f),
+            'f'        => $f,
+            'activeId' => (int) $ticket['id'],
             'ticket'   => $ticket,
             'contact'  => $contact,
             'messages' => Tickets::messages((int) $ticket['id']),
@@ -308,7 +347,7 @@ final class Panel
         $back = 'panel/tickets/' . $ticket['id'];
         // Ownership lock: only the assignee (or a senior) answers, closes or sends templates. Notes stay open.
         $note = $action === 'reply' && isset($_POST['internal']);
-        if (in_array($action, ['reply', 'macro', 'close'], true) && !$note && ($owner = Tickets::lockedBy($ticket, $agent))) {
+        if (in_array($action, ['reply', 'macro', 'close', 'ai'], true) && !$note && ($owner = Tickets::lockedBy($ticket, $agent))) {
             $msg = Tickets::lockText($ticket, $owner);
             if (Request::wantsJson()) {
                 Response::json(['error' => $msg], 423);
@@ -349,6 +388,10 @@ final class Panel
             case 'close':
                 Tickets::close($ticket, $agent);
                 break;
+            case 'ai':
+                $err = Tickets::handToAi($ticket, $agent, 'panel');
+                Response::redirect($back, $err !== '' ? $err : 'Диалог передан ИИ-помощнику');
+                return;
             case 'reopen':
                 DB::q("UPDATE tickets SET status = 'open', closed_at = NULL WHERE id = ?", [$ticket['id']]);
                 break;

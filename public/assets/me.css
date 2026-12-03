@@ -193,3 +193,11 @@
 @media (hover: none) { .cx-composer__hint [data-hint] { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; scroll-behavior: auto !important; } .cx-bg i { animation: none; } }
 [hidden] { display: none !important; }
+.cx-end { margin: 0 0 0 8px; }
+.cx-end__btn { height: 32px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-2, rgba(255,255,255,.14)); background: transparent; color: inherit; font: 600 13px/1 inherit; font-family: inherit; cursor: pointer; opacity: .8; transition: opacity .2s, background .2s, border-color .2s; }
+.cx-end__btn:hover { opacity: 1; border-color: #FF6B7D; color: #FF6B7D; }
+@media (max-width: 640px) { .cx-end__btn { padding: 0 10px; font-size: 12px; } }
+/* thin scrollbars in lists */
+.cx-list, .cx-thread { scrollbar-width: thin; scrollbar-color: rgba(127,127,127,.35) transparent; }
+.cx-list::-webkit-scrollbar, .cx-thread::-webkit-scrollbar { width: 6px; }
+.cx-list::-webkit-scrollbar-thumb, .cx-thread::-webkit-scrollbar-thumb { background: rgba(127,127,127,.35); border-radius: 6px; }

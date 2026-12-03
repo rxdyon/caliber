@@ -6,6 +6,7 @@ namespace Relay\Domain;
 use Relay\Bot\Texts;
 use Relay\Channels\Telegram;
 use Relay\Channels\Vk;
+use Relay\Core\Audit;
 use Relay\Core\DB;
 
 final class Tickets
@@ -133,6 +134,49 @@ final class Tickets
             Delivery::toContact($contact, Texts::get('ticket.closed', ['id' => $ticket['public_id']], $contact['lang']), $btn);
         }
         Desk::closed($ticket, $agent);
+    }
+
+    /** The customer ended the dialog themselves (/end or the button). */
+    public static function endByCustomer(array $ticket, array $contact): void
+    {
+        if ($ticket['status'] === 'closed') {
+            return;
+        }
+        self::insertMessage((int) $ticket['id'], 'system', '👤 Клиент сам завершил диалог', 'system');
+        Desk::mirror($ticket, '👤 #' . $ticket['public_id'] . ' · клиент сам завершил диалог', false, 'all');
+        self::close($ticket, null, false);
+        Delivery::toContact($contact, Texts::get('dialog.ended', ['id' => $ticket['public_id']], $contact['lang']), self::ratingButtons($ticket, $contact));
+    }
+
+    /**
+     * Staff hands the dialog to the AI assistant: the ticket closes quietly, the conversation so far becomes
+     * the assistant's context, and the customer can call a human back at any time. Returns an error text or ''.
+     */
+    public static function handToAi(array $ticket, array $agent, string $from = 'panel'): string
+    {
+        if (!\Relay\AI\Assistant::enabled()) {
+            return 'ИИ-помощник выключен: Настройки → ИИ.';
+        }
+        if ($ticket['status'] === 'closed') {
+            return 'Тикет уже закрыт.';
+        }
+        $contact = Contacts::find((int) $ticket['contact_id']);
+        if (!$contact) {
+            return 'Клиент не найден.';
+        }
+        DB::q('DELETE FROM ai_turns WHERE contact_id = ?', [$contact['id']]);
+        $rows = array_reverse(DB::all("SELECT author, body FROM messages WHERE ticket_id = ? AND is_internal = 0 AND author IN ('contact', 'agent', 'ai') ORDER BY id DESC LIMIT 10", [$ticket['id']]));
+        foreach ($rows as $r) {
+            DB::q('INSERT INTO ai_turns (contact_id, role, content) VALUES (?, ?, ?)', [$contact['id'], $r['author'] === 'contact' ? 'user' : 'assistant', mb_substr((string) $r['body'], 0, 2000)]);
+        }
+        $who = Agents::publicName($agent);
+        self::insertMessage((int) $ticket['id'], 'system', '🤖 ' . $agent['name'] . ' передал(а) диалог ИИ-помощнику', 'system', (int) $agent['id']);
+        Desk::mirror($ticket, '🤖 #' . $ticket['public_id'] . ' · ' . $who . ' передал(а) диалог ИИ-помощнику. Клиент может позвать человека — придёт новый тикет.', false, $from);
+        self::close($ticket, $agent, false);
+        Contacts::update((int) $contact['id'], ['mode' => 'ai', 'awaiting' => null]);
+        Delivery::toContact($contact, Texts::get('ai.handover', ['agent' => htmlspecialchars($who)], $contact['lang']), \Relay\Bot\Keyboards::ai($contact));
+        Audit::log((int) $agent['id'], 'ticket_to_ai', $ticket['public_id']);
+        return '';
     }
 
     public static function assign(array $ticket, array $agent, ?array $by = null): void

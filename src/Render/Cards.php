@@ -172,11 +172,22 @@ final class Cards
         return $res !== null;
     }
 
-    /** VK photo attachment for $peer ("photo-123_456_key"); the uploaded photo is reused for other people. */
-    public static function vkAttachment(int $peer, array $spec): ?string
+    /**
+     * Best VK attachment for a card right now: the looping GIF if it was already uploaded, otherwise the photo.
+     * $swap receives true when the GIF is not ready yet: send the photo now, then call vkSwapLater() with the
+     * message id and the job replaces the picture with the GIF in the same message (no wait in the chat).
+     */
+    public static function vkAttachment(int $peer, array $spec, ?bool &$swap = null): ?string
     {
         $hash = self::hash($spec);
         $row = self::cached($hash);
+        $swap = false;
+        if (self::animated()) {
+            if (!empty($row['vk_doc'])) {
+                return $row['vk_doc'];
+            }
+            $swap = true;
+        }
         if (!empty($row['vk_photo'])) {
             return $row['vk_photo'];
         }
@@ -185,6 +196,54 @@ final class Cards
             self::remember($hash, (string) ($spec['kind'] ?? 'card'), 'vk_photo', $att);
         }
         return $att;
+    }
+
+    /** Queues the photo → GIF swap for a sent VK message. $byCmid: the id is a conversation_message_id. */
+    public static function vkSwapLater(int $peer, int $id, array $spec, string $text, ?array $keyboard, bool $byCmid = false): void
+    {
+        if ($id <= 0) {
+            return;
+        }
+        $hash = self::hash($spec);
+        \Relay\Core\Kv::set("vk.card.$peer." . ($byCmid ? 'c' : 'm') . $id, $hash);
+        \Relay\Core\Jobs::push('vk_gif', ['peer' => $peer, 'id' => $id, 'cmid' => $byCmid, 'spec' => $spec, 'text' => $text, 'kb' => $keyboard], 1);
+    }
+
+    /** Background: render MP4 → GIF once, upload it as a VK document once, then edit the message if it still shows this card. */
+    public static function vkGif(array $p): void
+    {
+        $spec = (array) $p['spec'];
+        $hash = self::hash($spec);
+        $row = self::cached($hash);
+        $doc = $row['vk_doc'] ?? null;
+        if (!$doc) {
+            $mp4 = self::animFile($hash);
+            if (!is_file($mp4) && !Card::animate($spec, $mp4)) {
+                return;
+            }
+            $gif = Card::dir() . '/' . $hash . '.gif';
+            if (!is_file($gif) && !Card::gif($mp4, $gif)) {
+                return;
+            }
+            $doc = Vk::uploadFor((int) $p['peer'], 'doc', (string) file_get_contents($gif), 'relay.gif');
+            if (!$doc) {
+                return;
+            }
+            self::remember($hash, (string) ($spec['kind'] ?? 'card'), 'vk_doc', $doc);
+        }
+        $key = 'vk.card.' . (int) $p['peer'] . '.' . (!empty($p['cmid']) ? 'c' : 'm') . (int) $p['id'];
+        if (\Relay\Core\Kv::get($key) !== $hash) {
+            return; // the message has moved on to another screen
+        }
+        $kb = $p['kb'] ?? null;
+        $res = Vk::call('messages.edit', array_filter([
+            'peer_id' => (int) $p['peer'], (!empty($p['cmid']) ? 'conversation_message_id' : 'message_id') => (int) $p['id'],
+            'message' => Vk::plain((string) $p['text']), 'attachment' => $doc, 'dont_parse_links' => 1, 'keep_forward_messages' => 1,
+            'keyboard' => is_array($kb) && !empty($kb['inline']) ? json_encode($kb, JSON_UNESCAPED_UNICODE) : null,
+        ], static fn($v) => $v !== null));
+        if (!isset($res['response']) && str_contains((string) Vk::$lastError, 'ccess')) {
+            DB::q('UPDATE cards SET vk_doc = NULL WHERE hash = ?', [$hash]); // doc not reusable in this chat — upload again next time
+        }
     }
 
     private static function fileId(array $message): ?string

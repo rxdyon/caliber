@@ -26,9 +26,12 @@ final class VkDesk
     }
 
     /** Sends into the staff conversation; returns conversation_message_id. */
+    /** Where send() goes: the staff conversation, or an agent's personal dialog while handling it. */
+    private static ?int $to = null;
+
     public static function send(string $html, ?array $keyboard = null, ?int $replyTo = null, ?string $attachment = null): ?int
     {
-        $peer = self::peer();
+        $peer = self::$to ?? self::peer();
         if ($peer === null) {
             return null;
         }
@@ -87,7 +90,7 @@ final class VkDesk
 
     public static function link(int $cmid, int $ticketId): void
     {
-        $peer = self::peer();
+        $peer = self::$to ?? self::peer();
         if ($peer !== null) {
             StaffDesk::link($peer, $cmid, $ticketId);
         }
@@ -116,7 +119,7 @@ final class VkDesk
             return "✅ закрыт\n";
         }
         $owner = !empty($ticket['assignee_id']) ? Agents::find((int) $ticket['assignee_id']) : null;
-        return $owner ? '🔒 ведёт ' . Agents::publicName($owner) . "\n" : "🟢 свободен — ответьте на карточку или нажмите «Взять»\n";
+        return $owner ? '🔒 ведёт ' . Agents::publicName($owner) . (self::dmPeer($ticket) ? ' · переписка у него в личке' : '') . "\n" : "🟢 свободен — ответьте на карточку или нажмите «Взять»\n";
     }
 
     public static function keyboard(array $ticket): array
@@ -153,6 +156,15 @@ final class VkDesk
             return;
         }
         $icon = ['telegram' => '✈️', 'vk' => '🟦', 'web' => '🌐'][$contact['channel']] ?? '•';
+        if ($dm = self::dmPeer($ticket)) { // the ticket is taken: follow-ups go to the agent's own dialog, the conversation stays clean
+            self::via($dm, function () use ($ticket, $contact, $text, $attachments, $icon) {
+                $cmid = self::send("{$icon} #{$ticket['public_id']} · " . Contacts::displayName($contact) . "\n" . $text, null, null, self::vkAttachments($attachments));
+                $cmid && self::link($cmid, (int) $ticket['id']);
+                self::links((int) $ticket['id'], $attachments, $cmid);
+            });
+            self::bump($ticket);
+            return;
+        }
         $cmid = self::send("{$icon} #{$ticket['public_id']} · " . Contacts::displayName($contact) . "\n" . $text, null, (int) $ticket['vk_staff_cmid'], self::vkAttachments($attachments));
         if ($cmid) {
             self::link($cmid, (int) $ticket['id']);
@@ -188,6 +200,12 @@ final class VkDesk
         if (self::peer() === null) {
             return;
         }
+        if ($dm = self::dmPeer($ticket)) {
+            self::via($dm, static function () use ($ticket, $html) {
+                ($cmid = self::send($html)) && self::link($cmid, (int) $ticket['id']);
+            });
+            return;
+        }
         $cmid = self::send($html, null, $ticket['vk_staff_cmid'] ? (int) $ticket['vk_staff_cmid'] : null);
         if ($cmid) {
             self::link($cmid, (int) $ticket['id']);
@@ -196,6 +214,12 @@ final class VkDesk
 
     public static function closed(array $ticket, ?array $agent): void
     {
+        $dm = self::dmPeer($ticket, false);
+        $dm && self::via($dm, static fn() => self::send('✅ #' . $ticket['public_id'] . ' закрыт. /next — следующий свободный.'));
+        if ($agent && $dm) {
+            self::sync(Tickets::find((int) $ticket['id']) ?? $ticket);
+            return; // the card already says "закрыт"
+        }
         self::mirror($ticket, '✅ #' . $ticket['public_id'] . ' закрыт' . ($agent ? ' · ' . Agents::publicName($agent) : ''));
         self::sync(Tickets::find((int) $ticket['id']) ?? $ticket);
     }
@@ -209,6 +233,7 @@ final class VkDesk
         }
         $contact = Contacts::find((int) $ticket['contact_id']);
         $first = (string) DB::val("SELECT body FROM messages WHERE ticket_id = ? AND author = 'contact' ORDER BY id LIMIT 1", [$ticket['id']]);
+        self::handover($ticket, $contact);
         Vk::call('messages.edit', [
             'peer_id' => $peer, 'conversation_message_id' => (int) $ticket['vk_staff_cmid'],
             'message' => mb_substr(Vk::plain(self::cardText($ticket, $contact, $first)), 0, 4096),
@@ -263,12 +288,118 @@ final class VkDesk
             }
             return;
         }
-        if (preg_match('~^/(help|stats|tickets|clean|cleanall|next|t|focus)\b\s*(.*)$~isu', $text, $mm)) {
+        self::handle($peer, $msg, $agent, $text, $cmid);
+    }
+
+    // ── personal desk: VK has no topics, so a taken ticket moves into the agent's own dialog with the community ──
+
+    /** The agent's dialog for this ticket, if it should be handled there. */
+    public static function dmPeer(array $ticket, bool $openOnly = true): ?int
+    {
+        if (empty($ticket['assignee_id']) || ($openOnly && ($ticket['status'] ?? '') === 'closed') || Settings::get('vk.dm', '1') !== '1' || self::peer() === null) {
+            return null;
+        }
+        $a = Agents::find((int) $ticket['assignee_id']);
+        if (!$a || empty($a['vk_id']) || \Relay\Core\Kv::get('vk.dm.off.' . $a['id'], '') !== '' || !Desk::allowed($ticket, $a, 'vk')) {
+            return null;
+        }
+        return (int) $a['vk_id'];
+    }
+
+    private static function via(int $peer, callable $fn): mixed
+    {
+        $prev = self::$to;
+        self::$to = $peer;
+        try {
+            return $fn();
+        } finally {
+            self::$to = $prev;
+        }
+    }
+
+    /** A follow-up went to the agent's dialog: the card shows it without a new message in the conversation. */
+    private static function bump(array $ticket): void
+    {
+        $k = 'vk.bump.' . $ticket['id'];
+        if ((int) \Relay\Core\Kv::get($k, '0') > time() - 20) {
+            return; // edit the card at most every 20 s
+        }
+        \Relay\Core\Kv::set($k, (string) time());
+        self::sync($ticket);
+    }
+
+    /** First time a ticket lands on an agent with a linked VK: send them the context and put them "inside" it. */
+    private static function handover(array $ticket, ?array $contact): void
+    {
+        $dm = self::dmPeer($ticket);
+        $k = 'vk.dm.t.' . $ticket['id'];
+        if (!$dm || !$contact || \Relay\Core\Kv::get($k, '') === (string) $ticket['assignee_id']) {
+            return;
+        }
+        \Relay\Core\Kv::set($k, (string) $ticket['assignee_id']);
+        $agent = Agents::find((int) $ticket['assignee_id']);
+        self::setFocus($agent, $ticket);
+        $last = DB::all("SELECT author, body FROM messages WHERE ticket_id = ? AND is_internal = 0 ORDER BY id DESC LIMIT 6", [$ticket['id']]);
+        $lines = array_map(static fn($m) => ($m['author'] === 'contact' ? '👤 ' : '💬 ') . mb_substr(trim((string) $m['body']), 0, 300), array_reverse($last));
+        self::via($dm, static function () use ($ticket, $contact, $lines) {
+            $cmid = self::send("📥 Тикет #{$ticket['public_id']} теперь ваш · " . Contacts::displayName($contact)
+                . (!empty($ticket['ai_summary']) ? "\n🧠 " . $ticket['ai_summary'] : '')
+                . "\n\n" . implode("\n", $lines)
+                . "\n\nПишите сюда — ответ уйдёт клиенту. Новые сообщения клиента будут приходить здесь, а не в общую беседу.\n// заметка · ! шаблоны · /t ID другой тикет · /next следующий · /client писать боту как клиент");
+            $cmid && self::link($cmid, (int) $ticket['id']);
+        });
+    }
+
+    /** message_new in a private dialog from a linked agent. Returns true if it was handled as desk work. */
+    public static function fromAgentDm(array $msg): bool
+    {
+        $from = (int) ($msg['from_id'] ?? 0);
+        $agent = $from > 0 && self::peer() !== null ? Agents::byVk($from) : null;
+        if (!$agent || Settings::get('vk.dm', '1') !== '1') {
+            return false;
+        }
+        $text = trim((string) ($msg['text'] ?? ''));
+        $off = 'vk.dm.off.' . $agent['id'];
+        if (preg_match('~^/(desk|пульт)$~iu', $text)) {
+            \Relay\Core\Kv::delete($off);
+            self::via($from, static fn() => self::send('🎛 Личный пульт включён: взятые вами тикеты ведутся здесь. /help — команды.'));
+            return true;
+        }
+        if (\Relay\Core\Kv::get($off, '') !== '') {
+            return false; // the agent chose to talk to the bot as a customer
+        }
+        if (preg_match('~^/(client|клиент)$~iu', $text)) {
+            \Relay\Core\Kv::set($off, '1');
+            self::via($from, static fn() => self::send('Теперь вы пишете боту как клиент. /desk — вернуть личный пульт.'));
+            return true;
+        }
+        $ticket = self::ticketFor($msg) ?? self::focus($agent);
+        if (!$ticket && !preg_match('~^[/!#]~u', $text)) {
+            $mine = DB::all("SELECT id, public_id, subject, ai_summary FROM tickets WHERE status <> 'closed' AND assignee_id = ? ORDER BY last_message_at DESC LIMIT 5", [$agent['id']]);
+            if (count($mine) === 1) {
+                $ticket = Tickets::find((int) $mine[0]['id']);
+            } else {
+                self::via($from, static fn() => self::send($mine
+                    ? "Это личный пульт. У вас несколько тикетов — выберите: /t ID или ответьте на сообщение тикета.\n" . implode("\n", array_map(static fn($r) => '#' . $r['public_id'] . ' · ' . mb_substr($r['ai_summary'] ?: $r['subject'], 0, 60), $mine))
+                    : "Это личный пульт: активных тикетов нет.\n/next — взять самый старый свободный · /tickets — очередь · /client — написать боту как клиент"));
+                return true;
+            }
+        }
+        if ($ticket) {
+            self::setFocus($agent, $ticket);
+        }
+        self::via($from, static fn() => self::handle($from, $msg, $agent, $text, (int) ($msg['conversation_message_id'] ?? 0), $ticket));
+        return true;
+    }
+
+    private static function handle(int $peer, array $msg, array $agent, string $text, int $cmid, ?array $ticket = null): void
+    {
+        if (preg_match('~^/(help|stats|tickets|clean|cleanall|next|t|focus|toai|ai)\b\s*(.*)$~isu', $text, $mm)) {
             Cleanup::track($peer, $cmid);
             self::command($peer, $cmid, strtolower($mm[1]), $agent, trim($mm[2]), $msg);
             return;
         }
-        $ticket = self::ticketFor($msg);
+        $ticket ??= self::ticketFor($msg);
         if (!$ticket && preg_match('~^#([A-Z0-9]{4,10})\s+(.+)$~su', $text, $mm)) {
             $ticket = Tickets::findByPublicId($mm[1]);
             $text = trim($mm[2]);
@@ -339,7 +470,7 @@ final class VkDesk
                 self::setFocus($agent, $ticket);
                 $mid = self::send(Agents::publicName($agent) . ' · ' . self::focusText($ticket));
                 $mid && Cleanup::ephemeral((int) self::peer(), [$mid]);
-                return '🎯 Пишите в беседу — ответ уйдёт в #' . $ticket['public_id'];
+                return self::dmPeer($ticket) ? '📥 #' . $ticket['public_id'] . ' у вас в личке с сообществом' : '🎯 Пишите в беседу — ответ уйдёт в #' . $ticket['public_id'];
         }
         return '';
     }
@@ -375,8 +506,9 @@ final class VkDesk
                 self::reply($peer, $cmid, "Пульт поддержки VK\n"
                     . "🎯 Самый удобный способ: кнопка «Вести здесь» на карточке или /t ID — дальше пишите просто текстом, всё уходит клиенту. /t — выйти.\n"
                     . "• ответ на карточку или сообщение тикета → тоже уходит клиенту\n• #ID текст — ответ по номеру\n• //текст — заметка, клиент не видит\n• !шаблон — отправить шаблон, ! — список\n"
-                    . "/next — взять самый старый свободный тикет\n/tickets — открытые с кнопками\n/stats — сводка\n"
+                    . "/next — взять самый старый свободный тикет\n/ai [ID] — передать диалог ИИ-помощнику\n/tickets — открытые с кнопками\n/stats — сводка\n"
                     . "/clean — убрать служебные сообщения · ответом на тикет: /clean all — всё по тикету · /clean 30 — последние 30\n/cleanall [12h|3d] — закрытые тикеты и весь шум (админ)\n"
+                    . "📥 Личный пульт: взятый тикет переезжает к вам в личку с сообществом — новые сообщения клиента приходят туда, беседа не засоряется. /client — писать боту как клиент, /desk — вернуть.\n"
                     . "Служебные ответы бота исчезают сами через пару минут. ВК даёт удалять сообщения только за последние 24 часа.", true);
                 return;
             case 'stats':
@@ -412,7 +544,22 @@ final class VkDesk
                 \Relay\Bot\TelegramBot::take($t, $agent, 'staff_vk');
                 self::setFocus($agent, $t = Tickets::find((int) $t['id']));
                 $first = (string) DB::val("SELECT body FROM messages WHERE ticket_id = ? AND author = 'contact' ORDER BY id DESC LIMIT 1", [$t['id']]);
-                self::send(self::focusText($t) . "\n\nПоследнее от клиента:\n" . mb_substr($first, 0, 600), null, $t['vk_staff_cmid'] ? (int) $t['vk_staff_cmid'] : $cmid);
+                self::send(self::focusText($t) . "\n\nПоследнее от клиента:\n" . mb_substr($first, 0, 600), null, $t['vk_staff_cmid'] && self::$to === null ? (int) $t['vk_staff_cmid'] : $cmid);
+                return;
+            case 'toai':
+            case 'ai':
+                $t = self::ticketFor($msg) ?? ($args !== '' ? Tickets::findByPublicId(strtoupper(ltrim($args, '#'))) : self::focus($agent));
+                if (!$t) {
+                    self::reply($peer, $cmid, 'Ответьте /ai на сообщение тикета, /ai ID или войдите в тикет (/t ID).', true);
+                    return;
+                }
+                if ($deny = Desk::deny($t, $agent, 'vk')) {
+                    self::reply($peer, $cmid, $deny, true);
+                    return;
+                }
+                $err = Tickets::handToAi($t, $agent, 'staff_vk');
+                $err === '' && self::setFocus($agent, null);
+                self::reply($peer, $cmid, $err !== '' ? $err : '🤖 #' . $t['public_id'] . ' передан ИИ-помощнику. Позовёт человека — придёт новый тикет.');
                 return;
             case 'clean':
             case 'cleanall':

@@ -255,6 +255,20 @@ final class TelegramBot
                 $list = array_map(static fn($a) => ($a['is_active'] ? '•' : '◦') . ' ' . Telegram::escape($a['name']) . ' — ' . Agents::ROLE_LABELS[$a['role']] . " · {$a['replies']} отв.", Agents::all());
                 self::replyTo($m, "<b>Команда</b>\n" . implode("\n", $list), true);
                 return;
+            case 'toai':
+            case 'bot':
+                $ticket = StaffDesk::ticketFor($m) ?? ($args !== '' ? Tickets::findByPublicId(strtoupper(ltrim($args, '#'))) : null);
+                if (!$ticket) {
+                    self::replyTo($m, 'Отправьте /toai в теме тикета (или /toai ABC123) — диалог перейдёт к ИИ-помощнику.', true);
+                    return;
+                }
+                if ($deny = Desk::deny($ticket, $agent, 'tg')) {
+                    self::replyTo($m, Telegram::escape($deny), true);
+                    return;
+                }
+                $err = Tickets::handToAi($ticket, $agent, 'staff_chat');
+                self::replyTo($m, $err !== '' ? Telegram::escape($err) : '🤖 #' . $ticket['public_id'] . ' передан ИИ-помощнику. Если клиент позовёт человека — придёт новый тикет.');
+                return;
             case 'close':
                 $ticket = StaffDesk::ticketFor($m) ?? ($args !== '' ? Tickets::findByPublicId(ltrim($args, '#')) : null);
                 if (!$ticket) {
@@ -502,7 +516,7 @@ final class TelegramBot
             . "/clean — убрать служебные сообщения здесь (в теме закрытого тикета — всю тему)\n"
             . "/clean all — всё по тикету, кроме карточки · /clean 30 — последние 30\n"
             . "/cleanall [12h|3d] — глобально: закрытые тикеты и весь служебный шум (админ)\n"
-            . "/close [ID] — закрыть тикет\n/stats — сводка\n/agents — команда\n/invite [agent|manager] [часы] — пригласить\n"
+            . "/close [ID] — закрыть тикет\n/toai [ID] — передать диалог ИИ-помощнику (клиент может вернуть человека)\n/stats — сводка\n/agents — команда\n/invite [agent|manager] [часы] — пригласить\n"
             . "/warn /mute /kick /ban /unban — модерация (реплаем или ID, время 30m/2h/1d)\n/bind — сделать группу пультом поддержки\n/role · /version";
     }
 

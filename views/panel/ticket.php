@@ -1,4 +1,4 @@
-<?php /** @var array $ticket @var array $contact @var array $messages @var array $history @var array $agents @var array $macros @var bool $aiReady @var ?array $consent @var string $csrf @var array $agent */
+<?php /** @var array $ticket @var array $contact @var array $messages @var array $history @var array $agents @var array $macros @var bool $aiReady @var ?array $consent @var string $csrf @var array $agent @var array $rows @var array $f @var int $activeId */
 use Relay\Core\Auth;
 use Relay\Domain\Contacts;
 use Relay\Domain\Macros;
@@ -11,9 +11,17 @@ $lead = $ticket['assignee_id'] ? \Relay\Domain\Agents::find((int) $ticket['assig
 $senior = \Relay\Domain\Agents::isSenior($agent);
 $desks = \Relay\Domain\Desk::targets($ticket, $contact);
 ?>
-<header class="head">
-  <a class="back" href="<?= e(url('panel/tickets')) ?>">←</a>
-  <h1>#<?= e($ticket['public_id']) ?> <span class="status status--<?= e($ticket['status']) ?>" data-status><?= $statusLabel[$ticket['status']] ?></span></h1>
+<div class="inbox inbox--open">
+<?= \Relay\Core\View::render('panel/_queue', compact('rows', 'f', 'activeId')) ?>
+<section class="inbox__pane">
+<header class="head tk-head">
+  <a class="back" href="<?= e(url('panel/tickets')) ?>" aria-label="К списку"><?= icon('back', 20) ?></a>
+  <span class="ava ava--md ch-bg--<?= e($contact['channel']) ?>"><?= e(mb_strtoupper(mb_substr($contact['name'], 0, 1))) ?></span>
+  <div class="tk-head__t">
+    <h1><?= e($contact['name']) ?> <span class="status status--<?= e($ticket['status']) ?>" data-status><?= $statusLabel[$ticket['status']] ?></span></h1>
+    <p class="muted small">#<?= e($ticket['public_id']) ?> · <?= e($channelLabel[$contact['channel']]) ?> · <?= e($ticket['ai_summary'] ?: $ticket['subject']) ?></p>
+  </div>
+  <button class="icon-btn tk-info-btn" type="button" data-info-toggle aria-label="Карточка клиента" title="Карточка клиента (I)"><?= icon('panel', 20) ?></button>
   <div class="head__actions">
     <?php if ($ticket['status'] === 'closed'): ?>
       <form method="post" action="<?= e($action('reopen')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="btn btn--ghost">Открыть снова</button></form>
@@ -21,6 +29,7 @@ $desks = \Relay\Domain\Desk::targets($ticket, $contact);
       <?php if (!$lead || ($senior && (int) $lead['id'] !== (int) $agent['id'])): ?>
         <form method="post" action="<?= e($action('take')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="btn btn--primary"><?= $lead ? '🛡 Перехватить' : '🙋 Взять' ?></button></form>
       <?php endif; ?>
+      <?php if (!$owner && $aiReady): ?><form method="post" action="<?= e($action('ai')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="btn btn--ghost" title="Закрыть тикет и дальше отвечать ИИ-помощником. Клиент может позвать человека." data-confirm="Передать диалог ИИ-помощнику? Тикет закроется без оценки." aria-label="Передать ИИ">🤖<span class="hide-sm"> Передать ИИ</span></button></form><?php endif; ?>
       <?php if (!$owner): ?><form method="post" action="<?= e($action('close')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="btn btn--ghost">✓ Закрыть</button></form><?php endif; ?>
     <?php endif; ?>
   </div>
@@ -46,7 +55,7 @@ $desks = \Relay\Domain\Desk::targets($ticket, $contact);
         <?php if ($owner): ?><input type="hidden" name="internal" value="1"><?php endif; ?>
         <span class="desks" title="Куда приходят сообщения тикета"><?php foreach ($desks as $d): ?><i class="desk desk--<?= $d ?>"><?= $d === 'tg' ? 'группа TG' : 'беседа VK' ?></i><?php endforeach; ?></span>
       </div>
-      <textarea name="text" rows="3" placeholder="Ответ клиенту <?= e(['telegram' => 'в Telegram', 'vk' => 'во ВКонтакте', 'web' => 'в чат на сайте'][$contact['channel']]) ?>… (Ctrl+Enter — отправить)" required data-reply></textarea>
+      <textarea name="text" rows="3" placeholder="Ответ клиенту <?= e(['telegram' => 'в Telegram', 'vk' => 'во ВКонтакте', 'web' => 'в чат на сайте'][$contact['channel']]) ?>… Enter — отправить, Shift+Enter — новая строка" required data-reply></textarea>
       <div class="composer__send">
         <?php if (!$owner): ?><button class="btn btn--ghost" name="close" value="1">Ответить и закрыть</button><?php endif; ?>
         <button class="btn btn--primary"><?= $owner ? 'Оставить заметку' : 'Отправить' ?></button>
@@ -91,6 +100,8 @@ $desks = \Relay\Domain\Desk::targets($ticket, $contact);
       </div>
     <?php endif; ?>
   </aside>
+</div>
+</section>
 </div>
 
 <?php if ($macros): ?>

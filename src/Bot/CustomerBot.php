@@ -34,8 +34,11 @@ final class CustomerBot
     {
         $text = trim($text);
         $command ??= $text !== '' ? Texts::buttonKey($text) : null;
-        if ($command === null && preg_match('~^/(start|terms|revoke|tickets|help)\b~', $text, $mm)) {
-            $command = $mm[1] === 'help' ? 'start' : $mm[1];
+        if ($command === null && preg_match('~^/(start|terms|revoke|tickets|help|status|end|stop|close|ai|operator|human)\b~i', $text, $mm)) {
+            $command = ['stop' => 'end', 'close' => 'end', 'operator' => 'human'][strtolower($mm[1])] ?? strtolower($mm[1]);
+        }
+        if ($command === null && in_array(mb_strtolower(rtrim($text, '.!')), ['завершить', 'завершить диалог', 'закрыть диалог', 'стоп', 'end'], true)) {
+            $command = 'end';
         }
         if ($command === null && in_array(mb_strtolower($text), ['документы', 'согласие', 'политика', 'оферта'], true)) {
             $command = 'terms';
@@ -59,6 +62,20 @@ final class CustomerBot
                 if ($contact['channel'] !== 'web') {
                     Screens::show($contact);
                 }
+                return;
+            case 'help':
+                self::say($contact, Texts::get('help.user', [], $contact['lang']), Keyboards::main($contact));
+                return;
+            case 'end':
+                if ($t = self::activeTicket($contact)) {
+                    Tickets::endByCustomer($t, $contact);
+                    return;
+                }
+                Contacts::update((int) $contact['id'], ['mode' => 'human', 'awaiting' => null]);
+                self::say($contact, Texts::get($contact['mode'] === 'ai' ? 'ai.off' : 'dialog.none', [], $contact['lang']), Keyboards::main($contact));
+                return;
+            case 'status':
+                self::status($contact);
                 return;
             case 'menu':
                 Contacts::update((int) $contact['id'], ['awaiting' => null, 'mode' => 'human']);
@@ -286,6 +303,24 @@ final class CustomerBot
         }
         DB::q('DELETE FROM ai_turns WHERE contact_id = ?', [$contact['id']]);
         self::say($contact, Texts::get('ai.escalated', ['id' => $ticket['public_id']], $contact['lang']), Keyboards::main($contact));
+    }
+
+    private static function status(array $contact): void
+    {
+        $t = self::activeTicket($contact);
+        if (!$t) {
+            self::say($contact, Texts::get('dialog.none', [], $contact['lang']), Keyboards::main($contact));
+            return;
+        }
+        $l = $contact['lang'];
+        $lead = $t['assignee_id'] ? \Relay\Domain\Agents::find((int) $t['assignee_id']) : null;
+        $ahead = $lead ? 0 : (int) DB::val("SELECT COUNT(*) FROM tickets WHERE status = 'open' AND assignee_id IS NULL AND id < ?", [$t['id']]);
+        self::say($contact, Texts::get('dialog.status', [
+            'id'     => $t['public_id'],
+            'status' => Texts::get('status.' . $t['status'], [], $l),
+            'who'    => $lead ? Texts::get('dialog.who', ['agent' => htmlspecialchars(\Relay\Domain\Agents::publicName($lead))], $l) : Texts::get('dialog.nobody', [], $l),
+            'queue'  => $ahead > 0 ? Texts::get('dialog.queue', ['n' => $ahead], $l) : '',
+        ], $l), Keyboards::main($contact));
     }
 
     private static function listTickets(array $contact): void

@@ -58,6 +58,8 @@ final class Background
 
         Jobs::on('triage', static fn(array $p) => \Relay\AI\Triage::run((int) $p['ticket_id']));
 
+        Jobs::on('vk_gif', static fn(array $p) => \Relay\Render\Cards::vkGif($p));
+
         Jobs::on('card_anim', static function (array $p): void {
             \Relay\Render\Cards::renderAnim((array) $p['spec']);
         });
@@ -130,8 +132,11 @@ final class Background
             if ($contact['channel'] === 'telegram') {
                 $sent = \Relay\Render\Cards::sendTelegram($contact['external_id'], $spec, (string) $p['html'], ($kb['telegram'] ?? []) + Telegram::effect('like', $contact['external_id'])) !== null;
             } elseif ($contact['channel'] === 'vk') {
-                $att = \Relay\Render\Cards::vkAttachment((int) $contact['external_id'], $spec);
-                $sent = $att !== null && Vk::send((int) $contact['external_id'], (string) $p['html'], $kb['vk'] ?? null, $att) !== null;
+                $peer = (int) $contact['external_id'];
+                $att = \Relay\Render\Cards::vkAttachment($peer, $spec, $swap);
+                $mid = $att !== null ? Vk::send($peer, (string) $p['html'], $kb['vk'] ?? null, $att) : null;
+                $sent = $mid !== null;
+                $swap && $mid && \Relay\Render\Cards::vkSwapLater($peer, $mid, $spec, (string) $p['html'], $kb['vk'] ?? null);
             }
             if (!$sent) {
                 CustomerBot::say($contact, (string) $p['html'], $kb);

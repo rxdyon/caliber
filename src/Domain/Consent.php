@@ -106,7 +106,7 @@ final class Consent
             'email'    => (string) Settings::get('legal.email', 'hello@rxdyon.tech'),
             'telegram' => (string) Settings::get('legal.telegram', '@rxdyon'),
             'site'     => (string) Settings::get('legal.site', 'https://rxdyon.tech'),
-            'city'     => (string) Settings::get('legal.city', 'г. Владивосток'),
+            'city'     => (string) Settings::get('legal.city', 'г. Москва'),
             'server'   => (string) Settings::get('legal.server', 'Российская Федерация'),
             'version'  => self::version(),
         ];

@@ -44,6 +44,9 @@ final class VkBot
             self::linkAgent($userId, $mm[1]);
             return;
         }
+        if ($ref === '' && empty($msg['payload']) && !preg_match('~^/(link|login|start)\b~i', $text0) && VkDesk::fromAgentDm($msg)) {
+            return; // a linked agent working from their personal dialog
+        }
         $known = DB::row("SELECT * FROM contacts WHERE channel = 'vk' AND external_id = ?", [(string) $userId]);
         // users.get only for new people or once a day: saves a round trip on every message
         if ($known && strtotime((string) $known['last_seen_at']) > time() - 86400) {
