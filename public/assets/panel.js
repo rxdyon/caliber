@@ -25,6 +25,35 @@
   });
   document.querySelectorAll('[data-autosubmit]').forEach((form) => form.addEventListener('change', () => form.submit()));
 
+  document.querySelectorAll('[data-filter]').forEach((input) => input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase().replace(/^!/, '');
+    document.querySelectorAll(input.dataset.filter).forEach((el) => { el.hidden = q && !el.dataset.q.includes(q); });
+    document.querySelectorAll('.mgroup').forEach((g) => { g.hidden = !g.querySelector('.mcard:not([hidden])'); });
+  }));
+
+  const aiBtn = $('[data-ai-test]');
+  aiBtn?.addEventListener('click', async () => {
+    const out = $('[data-ai-out]');
+    aiBtn.disabled = true; out.textContent = 'Проверяю…'; out.className = 'small muted';
+    try {
+      const res = await fetch(aiBtn.dataset.aiTest, { method: 'POST', headers: { Accept: 'application/json', 'X-CSRF-Token': csrf } });
+      const data = await res.json();
+      out.textContent = data.text; out.className = `small ${data.ok ? 'ok' : 'warn'}`;
+    } catch { out.textContent = 'Нет ответа от сервера'; } finally { aiBtn.disabled = false; }
+  });
+  const voiceBtn = $('[data-voice-test]');
+  voiceBtn?.addEventListener('click', async () => {
+    const player = $('[data-voice-out]'); const msg = $('[data-voice-msg]');
+    voiceBtn.disabled = true; msg.textContent = 'Синтезирую голос…';
+    try {
+      const t = performance.now();
+      const res = await fetch(voiceBtn.dataset.voiceTest, { method: 'POST', headers: { 'X-CSRF-Token': csrf } });
+      if (!res.ok) { const data = await res.json().catch(() => ({})); throw new Error(data.error || String(res.status)); }
+      player.src = URL.createObjectURL(await res.blob()); player.hidden = false; player.play().catch(() => {});
+      msg.textContent = `готово за ${Math.round(performance.now() - t)} мс`;
+    } catch (e) { msg.textContent = e.message; } finally { voiceBtn.disabled = false; }
+  });
+
   const thread = $('[data-thread]');
   if (!thread) return;
 
@@ -76,18 +105,52 @@
       const res = await fetch(form.action, { method: 'POST', body, headers: { Accept: 'application/json', 'X-CSRF-Token': csrf } });
       if (!res.ok) throw new Error(String(res.status));
       textarea.value = '';
+      if (macroId) macroId.value = '';
       await poll();
       scrollDown(true);
     } catch { toast('Не удалось отправить. Обновите страницу.'); } finally { button && (button.disabled = false); textarea.focus(); }
   });
 
-  $('[data-macro]')?.addEventListener('change', (event) => {
-    const value = event.target.value;
-    if (!value) return;
-    textarea.value = textarea.value ? `${textarea.value.trimEnd()}\n${value}` : value;
-    event.target.value = '';
-    textarea.focus();
-  });
+  const macroId = $('[data-macro-id]', form);
+  const drawer = $('[data-macros]');
+  if (drawer) {
+    const preview = $('[data-macro-preview]', drawer);
+    const search = $('[data-macro-search]', drawer);
+    const items = [...drawer.querySelectorAll('[data-macro-pick]')];
+    const open = () => { drawer.hidden = false; requestAnimationFrame(() => drawer.classList.add('is-open')); search?.focus(); };
+    const close = () => { drawer.classList.remove('is-open'); setTimeout(() => { drawer.hidden = true; }, 220); };
+    const pick = (id) => {
+      const tpl = document.querySelector(`template[data-macro-tpl="${id}"]`);
+      if (!tpl) return;
+      items.forEach((b) => b.classList.toggle('is-active', b.dataset.macroPick === id));
+      preview.replaceChildren(tpl.content.cloneNode(true));
+    };
+    $('[data-macros-open]')?.addEventListener('click', open);
+    drawer.addEventListener('click', (event) => {
+      if (event.target === drawer || event.target.closest('[data-macros-close]')) return close();
+      const item = event.target.closest('[data-macro-pick]');
+      if (item) return pick(item.dataset.macroPick);
+      const insert = event.target.closest('[data-macro-insert]');
+      if (insert) {
+        const raw = $('[data-raw]', preview)?.value || '';
+        textarea.value = textarea.value.trim() ? `${textarea.value.trimEnd()}\n\n${raw}` : raw;
+        macroId.value = insert.dataset.macroInsert;
+        close(); textarea.focus();
+      }
+    });
+    search?.addEventListener('input', () => {
+      const q = search.value.trim().toLowerCase().replace(/^!/, '');
+      let first = null;
+      items.forEach((b) => { const hit = !q || b.dataset.q.includes(q); b.hidden = !hit; if (hit && !first) first = b; });
+      drawer.querySelectorAll('.mlist__group').forEach((g) => { g.hidden = !g.querySelector('[data-macro-pick]:not([hidden])'); });
+      if (first && q) pick(first.dataset.macroPick);
+    });
+    search?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); const f = items.find((b) => !b.hidden); f && pick(f.dataset.macroPick); } });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !drawer.hidden) close();
+      if (event.key === '/' && event.altKey) { event.preventDefault(); open(); }
+    });
+  }
 
   const draftBtn = $('[data-draft]');
   draftBtn?.addEventListener('click', async () => {

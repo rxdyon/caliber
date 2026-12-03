@@ -38,12 +38,13 @@ final class Tickets
                 'category'   => $category,
                 'priority'   => $category === 'complaint' ? 1 : 0,
                 'subject'    => self::subjectFrom($firstMessage),
+                'last_customer_at' => date('Y-m-d H:i:s'),
             ]);
             self::insertMessage($id, 'contact', $firstMessage, $via, null, $attachments);
             return $id;
         });
         $ticket = self::find($id);
-        StaffDesk::announce($ticket, $contact, $firstMessage, true);
+        StaffDesk::announce($ticket, $contact, $firstMessage, true, $attachments);
         return $ticket;
     }
 
@@ -51,11 +52,9 @@ final class Tickets
     public static function addCustomerMessage(array $ticket, array $contact, string $text, string $via, ?array $attachments = null): array
     {
         self::insertMessage((int) $ticket['id'], 'contact', $text, $via, null, $attachments);
-        if ($ticket['status'] !== 'open') {
-            DB::q("UPDATE tickets SET status = 'open', closed_at = NULL WHERE id = ?", [$ticket['id']]);
-            $ticket['status'] = 'open';
-        }
-        StaffDesk::announce($ticket, $contact, $text, false);
+        DB::q("UPDATE tickets SET status = 'open', closed_at = NULL, last_customer_at = NOW() WHERE id = ?", [$ticket['id']]);
+        $ticket['status'] = 'open';
+        StaffDesk::announce($ticket, $contact, $text, false, $attachments);
         return $ticket;
     }
 
@@ -63,11 +62,11 @@ final class Tickets
      * Agent reply from the panel or the staff chat. Internal notes are stored but never delivered.
      * Returns the message id.
      */
-    public static function reply(array $ticket, array $agent, string $text, string $via, bool $internal = false): int
+    public static function reply(array $ticket, array $agent, string $text, string $via, bool $internal = false, ?array $media = null): int
     {
         $text = trim($text);
         $contact = Contacts::find((int) $ticket['contact_id']);
-        $messageId = self::insertMessage((int) $ticket['id'], 'agent', $text, $via, (int) $agent['id'], null, $internal);
+        $messageId = self::insertMessage((int) $ticket['id'], 'agent', $text, $via, (int) $agent['id'], $media, $internal);
         if ($internal) {
             if ($via === 'panel') {
                 StaffDesk::mirror($ticket, '📝 <b>' . Telegram::escape($agent['name']) . '</b> (заметка): ' . Telegram::escape($text));
@@ -80,16 +79,28 @@ final class Tickets
                     assignee_id = COALESCE(assignee_id, ?) WHERE id = ?",
             [$agent['id'], $ticket['id']]
         );
-        $html = Texts::get('reply.prefix', ['agent' => Telegram::escape($agent['name'])], $contact['lang'])
-            . "\n" . Telegram::escape($text);
-        $delivered = Delivery::toContact($contact, $html, [], $messageId);
+        $html = Texts::get('reply.prefix', ['agent' => Telegram::escape($agent['name']), 'no' => Agents::tag($agent)], $contact['lang'])
+            . ($text !== '' ? "\n" . Telegram::escape($text) : '');
+        $delivered = Delivery::toContact($contact, $html, [], $messageId, $media);
         if (!$delivered) {
             DB::q('UPDATE messages SET delivered = 0 WHERE id = ?', [$messageId]);
         }
         if ($via === 'panel') {
-            StaffDesk::mirror($ticket, '↩️ <b>' . Telegram::escape($agent['name']) . '</b>: ' . Telegram::escape($text));
+            StaffDesk::mirror($ticket, '↩️ <b>' . Telegram::escape(Agents::publicName($agent)) . '</b>: ' . Telegram::escape($text));
         }
         return $messageId;
+    }
+
+    /** Sends a reply template: renders variables, counts usage, closes the ticket when the template says so. */
+    public static function replyWithMacro(array $ticket, array $agent, array $macro, string $via): int
+    {
+        $contact = Contacts::find((int) $ticket['contact_id']);
+        $id = self::reply($ticket, $agent, Macros::render($macro['body'], $ticket, $contact, $agent), $via);
+        Macros::used((int) $macro['id']);
+        if (!empty($macro['close_after'])) {
+            self::close(self::find((int) $ticket['id']), $agent);
+        }
+        return $id;
     }
 
     public static function close(array $ticket, ?array $agent, bool $notify = true): void
@@ -122,7 +133,7 @@ final class Tickets
     public static function messages(int $ticketId, int $afterId = 0): array
     {
         return DB::all(
-            'SELECT m.*, a.name AS agent_name FROM messages m LEFT JOIN agents a ON a.id = m.agent_id
+            'SELECT m.*, a.name AS agent_name, a.number AS agent_number, a.avatar_seed AS agent_seed FROM messages m LEFT JOIN agents a ON a.id = m.agent_id
              WHERE m.ticket_id = ? AND m.id > ? ORDER BY m.id',
             [$ticketId, $afterId]
         );

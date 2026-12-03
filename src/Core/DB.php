@@ -36,9 +36,20 @@ final class DB
 
     public static function q(string $sql, array $args = []): PDOStatement
     {
-        $st = self::pdo()->prepare($sql);
-        $st->execute(array_values($args) === $args ? $args : $args);
-        return $st;
+        try {
+            $st = self::pdo()->prepare($sql);
+            $st->execute($args);
+            return $st;
+        } catch (\PDOException $e) {
+            // Long-running daemons: the server closed an idle connection. Reconnect once and retry.
+            if (self::$pdo !== null && !self::$pdo->inTransaction() && preg_match('~gone away|Lost connection|2006|2013~i', $e->getMessage())) {
+                self::reset();
+                $st = self::pdo()->prepare($sql);
+                $st->execute($args);
+                return $st;
+            }
+            throw $e;
+        }
     }
 
     public static function row(string $sql, array $args = []): ?array

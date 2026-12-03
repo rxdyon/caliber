@@ -1,6 +1,7 @@
-<?php /** @var array $ticket @var array $contact @var array $messages @var array $history @var array $agents @var array $macros @var bool $aiReady @var string $csrf @var array $agent */
+<?php /** @var array $ticket @var array $contact @var array $messages @var array $history @var array $agents @var array $macros @var bool $aiReady @var ?array $consent @var string $csrf @var array $agent */
 use Relay\Core\Auth;
 use Relay\Domain\Contacts;
+use Relay\Domain\Macros;
 $statusLabel = ['open' => 'Открыт', 'pending' => 'Ждёт клиента', 'closed' => 'Закрыт'];
 $channelLabel = ['telegram' => 'Telegram', 'vk' => 'ВКонтакте', 'web' => 'Сайт'];
 $action = static fn(string $a) => url('panel/tickets/' . $ticket['id'] . '/' . $a);
@@ -24,10 +25,9 @@ $lastId = $messages ? (int) end($messages)['id'] : 0;
     </div>
     <form class="composer" method="post" action="<?= e($action('reply')) ?>" data-composer>
       <input type="hidden" name="_csrf" value="<?= e($csrf) ?>">
+      <input type="hidden" name="macro_id" value="" data-macro-id>
       <div class="composer__tools">
-        <?php if ($macros): ?>
-          <select data-macro aria-label="Шаблон ответа"><option value="">Шаблоны…</option><?php foreach ($macros as $mc): ?><option value="<?= e($mc['body']) ?>"><?= e($mc['title']) ?></option><?php endforeach; ?></select>
-        <?php endif; ?>
+        <?php if ($macros): ?><button type="button" class="btn btn--ghost btn--sm" data-macros-open>▤ Шаблоны</button><?php endif; ?>
         <?php if ($aiReady): ?><button type="button" class="btn btn--ghost btn--sm" data-draft="<?= e($action('draft')) ?>">✨ Черновик ИИ</button><?php endif; ?>
         <label class="check"><input type="checkbox" name="internal" data-internal> Заметка (клиент не увидит)</label>
       </div>
@@ -48,6 +48,7 @@ $lastId = $messages ? (int) end($messages)['id'] : 0;
         <dt>Первый ответ</dt><dd><?= $ticket['first_reply_at'] ? e(human_minutes((strtotime($ticket['first_reply_at']) - strtotime($ticket['created_at'])) / 60)) : '—' ?></dd>
         <dt>Оценка</dt><dd><?= $ticket['rating'] ? str_repeat('★', (int) $ticket['rating']) : '—' ?></dd>
         <dt>Язык</dt><dd><?= e(strtoupper($contact['lang'])) ?></dd>
+        <dt>Согласие ПД</dt><dd><?= $consent && !$consent['revoked_at'] ? '✓ ' . e(date('d.m.Y', strtotime($consent['created_at']))) . ' · v' . e($consent['version']) : '<span class="warn">нет</span>' ?></dd>
       </dl>
       <form method="post" action="<?= e($action('assign')) ?>" class="inline-form" data-autosubmit>
         <input type="hidden" name="_csrf" value="<?= e($csrf) ?>">
@@ -75,3 +76,48 @@ $lastId = $messages ? (int) end($messages)['id'] : 0;
     <?php endif; ?>
   </aside>
 </div>
+
+<?php if ($macros): ?>
+<div class="drawer" data-macros hidden>
+  <div class="drawer__panel" role="dialog" aria-label="Шаблоны ответов">
+    <div class="drawer__head">
+      <h2>Шаблоны ответов</h2>
+      <input type="search" placeholder="Поиск: возврат, оплата, !refund…" data-macro-search aria-label="Поиск шаблона">
+      <button type="button" class="icon-btn" data-macros-close aria-label="Закрыть">✕</button>
+    </div>
+    <div class="drawer__body">
+      <nav class="mlist" data-macro-list>
+        <?php foreach ($macros as $cat => $list): ?>
+          <div class="mlist__group"><p class="mlist__cat"><?= e($cat) ?></p>
+          <?php foreach ($list as $mc): ?>
+            <button type="button" class="mlist__item" data-macro-pick="<?= (int) $mc['id'] ?>" data-q="<?= e(mb_strtolower($mc['title'] . ' ' . $mc['shortcut'] . ' ' . $mc['description'])) ?>">
+              <b><?= e($mc['title']) ?></b><span><?= $mc['shortcut'] ? '!' . e($mc['shortcut']) : '' ?><?= $mc['close_after'] ? ' · закроет тикет' : '' ?></span>
+            </button>
+          <?php endforeach; ?></div>
+        <?php endforeach; ?>
+      </nav>
+      <div class="mprev" data-macro-preview><p class="empty">Выберите шаблон слева — здесь будет инструкция и текст для клиента.</p></div>
+    </div>
+  </div>
+</div>
+<?php foreach ($macros as $list): foreach ($list as $mc): ?>
+<template data-macro-tpl="<?= (int) $mc['id'] ?>">
+  <h3><?= e($mc['title']) ?></h3>
+  <?php if ($mc['description']): ?><p class="mprev__when"><b>Когда применять:</b> <?= e($mc['description']) ?></p><?php endif; ?>
+  <?php if ($mc['steps']): ?>
+    <div class="mprev__steps"><p><b>Шаги для сотрудника</b> <span class="muted small">клиент их не видит</span></p>
+      <?php foreach (preg_split('~\R~u', trim($mc['steps'])) as $i => $step): if (trim($step) === '') continue; ?>
+        <label class="check"><input type="checkbox"> <?= e(preg_replace('~^\s*(\d+[.)]|[-•])\s*~u', '', $step)) ?></label>
+      <?php endforeach; ?>
+    </div>
+  <?php endif; ?>
+  <p class="mprev__label">Клиент получит:</p>
+  <div class="mprev__body" data-body><?= nl2br(e(Macros::render($mc['body'], $ticket, $contact, $agent))) ?></div>
+  <div class="mprev__actions">
+    <button type="button" class="btn btn--ghost" data-macro-insert="<?= (int) $mc['id'] ?>">Вставить и отредактировать</button>
+    <form method="post" action="<?= e($action('macro')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><input type="hidden" name="macro_id" value="<?= (int) $mc['id'] ?>"><button class="btn btn--primary"><?= $mc['close_after'] ? 'Отправить и закрыть' : 'Отправить сразу' ?></button></form>
+  </div>
+  <textarea hidden data-raw><?= e(Macros::render($mc['body'], $ticket, $contact, $agent)) ?></textarea>
+</template>
+<?php endforeach; endforeach; ?>
+<?php endif; ?>

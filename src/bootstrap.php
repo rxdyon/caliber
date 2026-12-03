@@ -7,7 +7,7 @@ declare(strict_types=1);
  */
 
 define('APP_ROOT', dirname(__DIR__));
-define('APP_VERSION', '1.0.0');
+define('APP_VERSION', '1.1.0');
 
 spl_autoload_register(static function (string $class): void {
     if (!str_starts_with($class, 'Relay\\')) {

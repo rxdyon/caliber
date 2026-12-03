@@ -1,29 +1,61 @@
 <?php
 declare(strict_types=1);
-// Cron, every minute: retries the outbox for ~55 s, then cleans up short-lived tables.
+// Cron, every minute: SLA reminders, auto-close, staff-group health, consent purge, cleanup.
+// When the jobs daemon is not running it also drives the outbox and background jobs (~55 s loop).
 require_once dirname(__DIR__) . '/src/bootstrap.php';
 
 use Relay\Core\DB;
+use Relay\Core\Jobs;
+use Relay\Core\Kv;
+use Relay\Core\Log;
+use Relay\Domain\Consent;
 use Relay\Domain\Delivery;
+use Relay\Domain\Sla;
+use Relay\Domain\StaffDesk;
 
 $lock = fopen(sys_get_temp_dir() . '/relay-worker.lock', 'c');
 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
     exit(0); // previous run is still going
 }
-$until = time() + 55;
-$sent = 0;
-do {
-    $n = Delivery::flush(25);
-    $sent += $n;
-    if ($n === 0) {
-        sleep(2);
+Kv::beat('worker');
+
+$task = static function (string $name, callable $fn): void {
+    try {
+        $fn();
+    } catch (\Throwable $e) {
+        Log::error("worker.$name: " . $e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine());
     }
-} while (time() < $until);
+};
+
+$task('sla', static fn() => Sla::remind());
+$task('autoclose', static fn() => Sla::autoClose());
+if (Kv::once('staff_refresh', 600)) {
+    $task('staff', static fn() => StaffDesk::refresh());
+}
+if (Kv::once('consent_purge', 86400)) {
+    $task('purge', static function () {
+        $n = Consent::purge();
+        $n && Log::info("consent: erased $n contacts 30 days after withdrawal");
+    });
+}
+
+$sent = 0;
+if (!Jobs::daemonAlive()) {
+    $until = time() + 50;
+    do {
+        $n = Delivery::flush(25) + Jobs::work();
+        $sent += $n;
+        if ($n === 0) {
+            sleep(2);
+        }
+    } while (time() < $until);
+}
 
 DB::q('DELETE FROM updates_seen WHERE created_at < NOW() - INTERVAL 2 DAY');
 DB::q('DELETE FROM rate_limits WHERE reset_at < UNIX_TIMESTAMP()');
 DB::q('DELETE FROM invites WHERE expires_at < NOW() - INTERVAL 30 DAY');
 DB::q('DELETE FROM outbox WHERE sent_at < NOW() - INTERVAL 14 DAY');
+Jobs::cleanup();
 // Ubuntu disables PHP's session GC, so expire old panel sessions here (14 days idle).
 foreach (glob(APP_ROOT . '/storage/sessions/sess_*') ?: [] as $file) {
     if (filemtime($file) < time() - 14 * 86400) {
@@ -31,5 +63,5 @@ foreach (glob(APP_ROOT . '/storage/sessions/sess_*') ?: [] as $file) {
     }
 }
 if ($sent && in_array('-v', $argv, true)) {
-    echo "sent $sent\n";
+    echo "processed $sent\n";
 }

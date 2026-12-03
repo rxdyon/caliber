@@ -10,6 +10,7 @@ use Relay\Core\DB;
 use Relay\Core\RateLimit;
 use Relay\Core\Request;
 use Relay\Core\Response;
+use Relay\Domain\Consent;
 use Relay\Domain\Contacts;
 use Relay\Domain\Tickets;
 
@@ -33,6 +34,13 @@ final class WebApi
         }
         $visitor = self::visitor(true);
         $contact = Contacts::resolve('web', $visitor, $name !== '' ? mb_substr($name, 0, 60) : 'Гость сайта', null, (string) ($in['lang'] ?? 'ru'));
+        if (!Consent::has($contact)) {
+            if (empty($in['consent'])) {
+                Response::json(['error' => 'Отметьте согласие на обработку персональных данных', 'need_consent' => true], 428);
+                return;
+            }
+            $contact = Consent::give($contact, 'web checkbox «Я даю согласие на обработку персональных данных» v' . Consent::version(), Request::ip(), (string) ($_SERVER['HTTP_USER_AGENT'] ?? ''));
+        }
         CustomerBot::handle($contact, $text);
         $ticket = Tickets::activeFor((int) $contact['id']);
         Response::json([
@@ -55,6 +63,7 @@ final class WebApi
         Response::json([
             'ticket'   => $ticket['public_id'] ?? null,
             'status'   => $ticket['status'] ?? null,
+            'consent'  => $contact ? Consent::has($contact) : false,
             'messages' => $ticket ? self::publicMessages((int) $ticket['id'], $after) : [],
         ]);
     }
@@ -64,7 +73,8 @@ final class WebApi
         return array_map(static fn($m) => [
             'id'     => (int) $m['id'],
             'from'   => $m['author'] === 'contact' ? 'me' : 'support',
-            'name'   => $m['author'] === 'agent' ? $m['agent_name'] : null,
+            'name'   => $m['author'] === 'agent' ? $m['agent_name'] . ($m['agent_number'] ? ' · #' . str_pad((string) $m['agent_number'], 3, '0', STR_PAD_LEFT) : '') : null,
+            'avatar' => $m['author'] === 'agent' && $m['agent_seed'] ? Config::url('a/' . $m['agent_seed'] . '.svg') : null,
             'text'   => $m['body'],
             'time'   => date('H:i', strtotime($m['created_at'])),
         ], array_values(array_filter(

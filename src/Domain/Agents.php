@@ -24,6 +24,8 @@ final class Agents
     public static function create(string $name, string $role, ?string $login = null, ?string $password = null, ?int $telegramId = null): array
     {
         $id = DB::insert('agents', [
+            'number'        => self::nextNumber(),
+            'avatar_seed'   => bin2hex(random_bytes(6)),
             'name'          => mb_substr(trim($name), 0, 80),
             'role'          => in_array($role, self::ROLES, true) ? $role : 'agent',
             'login'         => $login !== null ? mb_strtolower(trim($login)) : null,
@@ -31,6 +33,28 @@ final class Agents
             'telegram_id'   => $telegramId,
         ]);
         return self::find($id);
+    }
+
+    /** Public staff number: #001, #002 … never reused, so customers can quote it. */
+    public static function nextNumber(): int
+    {
+        return (int) DB::val('SELECT COALESCE(MAX(number), 0) + 1 FROM agents');
+    }
+
+    public static function tag(array $agent): string
+    {
+        return '#' . str_pad((string) ($agent['number'] ?? $agent['id']), 3, '0', STR_PAD_LEFT);
+    }
+
+    /** "Дмитрий · #001" — how customers see the agent. */
+    public static function publicName(array $agent): string
+    {
+        return $agent['name'] . ' · ' . self::tag($agent);
+    }
+
+    public static function avatarUrl(array $agent): string
+    {
+        return \Relay\Core\Config::url('a/' . ($agent['avatar_seed'] ?: 'agent' . $agent['id']) . '.svg');
     }
 
     public static function setPassword(int $id, string $password): void

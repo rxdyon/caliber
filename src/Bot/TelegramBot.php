@@ -12,7 +12,9 @@ use Relay\Core\DB;
 use Relay\Core\Settings;
 use Relay\Domain\Agents;
 use Relay\Domain\Contacts;
+use Relay\Core\Jobs;
 use Relay\Domain\Invites;
+use Relay\Domain\Macros;
 use Relay\Domain\Moderation;
 use Relay\Domain\StaffDesk;
 use Relay\Domain\Stats;
@@ -25,6 +27,14 @@ final class TelegramBot
     {
         if (isset($update['callback_query'])) {
             self::callback($update['callback_query']);
+            return;
+        }
+        if (isset($update['my_chat_member'])) {
+            self::membership($update['my_chat_member']);
+            return;
+        }
+        if (isset($update['edited_message'])) {
+            self::edited($update['edited_message']);
             return;
         }
         $message = $update['message'] ?? null;
@@ -51,6 +61,11 @@ final class TelegramBot
             self::acceptInvite($from, $mm[1]);
             return;
         }
+        // Panel account linking: t.me/<bot>?start=link_<token>
+        if (preg_match('~^/start link_([a-f0-9]{32})$~', $text, $mm)) {
+            self::linkAccount($from, $mm[1]);
+            return;
+        }
         $agent = Agents::byTelegram((int) $from['id']);
         if ($agent && preg_match('~^/(panel|me|stats|help)\b~', $text)) {
             self::agentPrivateCommand($agent, $text);
@@ -66,6 +81,34 @@ final class TelegramBot
         CustomerBot::handle($contact, $text, null, $attachments);
     }
 
+    /** Customers fixing a typo: the team sees the corrected text in the same ticket. */
+    private static function edited(array $m): void
+    {
+        if (($m['chat']['type'] ?? '') !== 'private' || ($m['from']['is_bot'] ?? false)) {
+            return;
+        }
+        $text = trim((string) ($m['text'] ?? $m['caption'] ?? ''));
+        $contact = DB::row("SELECT * FROM contacts WHERE channel = 'telegram' AND external_id = ?", [(string) $m['from']['id']]);
+        $ticket = $contact ? Tickets::activeFor((int) $contact['id']) : null;
+        if ($ticket && $text !== '' && \Relay\Domain\Consent::has($contact)) {
+            Tickets::addCustomerMessage($ticket, $contact, Texts::get('edited', ['text' => $text], 'ru'), 'telegram');
+        }
+    }
+
+    /** The bot was blocked/unblocked by a customer, or its rights in the staff group changed. */
+    private static function membership(array $u): void
+    {
+        $chat = $u['chat'] ?? [];
+        $status = $u['new_chat_member']['status'] ?? '';
+        if (($chat['type'] ?? '') === 'private') {
+            DB::q("UPDATE contacts SET is_blocked = ? WHERE channel = 'telegram' AND external_id = ?", [$status === 'kicked' ? 1 : 0, (string) $chat['id']]);
+            return;
+        }
+        if ((int) ($chat['id'] ?? 0) === StaffDesk::chatId()) {
+            StaffDesk::refresh();
+        }
+    }
+
     private static function groupMessage(array $m): void
     {
         $chatId = (int) $m['chat']['id'];
@@ -78,9 +121,14 @@ final class TelegramBot
             $cmd = strtolower(explode('@', substr($cmd, 1))[0]);
             if ($cmd === 'bind' && $agent && Auth::can('admin', $agent)) {
                 Settings::set('telegram.staff_chat', (string) $chatId);
-                Settings::set('telegram.staff_forum', !empty($m['chat']['is_forum']) ? '1' : '0');
+                Settings::set('telegram.can_topics', '1');
+                $st = StaffDesk::refresh();
                 Audit::log((int) $agent['id'], 'staff_chat_bound', (string) $chatId);
-                self::replyTo($m, '✅ Эта группа теперь — пульт поддержки. ' . (!empty($m['chat']['is_forum']) ? 'Каждый тикет получит свою тему.' : 'Отвечайте реплаем на карточку тикета. Совет: включите «Темы» в настройках группы и снова отправьте /bind.'));
+                self::replyTo($m, '✅ Эта группа теперь — пульт поддержки: ' . Telegram::escape($st['text']) . '.' . (empty($st['topics']) ? "\nОтвечайте реплаем на карточку тикета. Для отдельной темы на каждый тикет включите «Темы» и дайте боту право «Управление темами», затем снова /bind." : ''));
+                return;
+            }
+            if (in_array($cmd, ['ask', 'ai'], true) && $agent && $staffChat !== null && $chatId === $staffChat) {
+                self::staffAssistant($m, $agent, $text);
                 return;
             }
             if ($agent) {
@@ -89,19 +137,71 @@ final class TelegramBot
             return;
         }
 
-        // Staff chat: replies to ticket messages go to the customer.
-        if ($staffChat !== null && $chatId === $staffChat && $agent) {
-            $ticket = StaffDesk::ticketFor($m);
-            if (!$ticket || $text === '') {
+        if ($staffChat === null || $chatId !== $staffChat || !$agent) {
+            return;
+        }
+        // The system chat manager: mention, reply to it, "Релей, …".
+        if (StaffAssistant::wants($m, $text)) {
+            self::staffAssistant($m, $agent, $text);
+            return;
+        }
+        // Staff chat: replies to ticket messages (or anything in a ticket topic) go to the customer.
+        $ticket = StaffDesk::ticketFor($m);
+        $media = self::attachments($m);
+        if (!$ticket || ($text === '' && !$media)) {
+            return;
+        }
+        // Templates: "!refund" sends the template, "!" lists them.
+        if (preg_match('~^!([\wа-яё\-]*)$~u', $text, $mm)) {
+            $macro = $mm[1] !== '' ? Macros::byShortcut($mm[1]) : null;
+            if (!$macro) {
+                self::replyTo($m, self::macroList($mm[1]));
                 return;
             }
-            $internal = str_starts_with($text, '//');
-            $body = $internal ? ltrim(substr($text, 2)) : $text;
-            Tickets::reply($ticket, $agent, $body, 'staff_chat', $internal);
-            if (!$internal) {
-                Telegram::call('setMessageReaction', ['chat_id' => $chatId, 'message_id' => $m['message_id'], 'reaction' => [['type' => 'emoji', 'emoji' => '👌']]]);
+            Tickets::replyWithMacro($ticket, $agent, $macro, 'staff_chat');
+            self::react($m, '👌');
+            return;
+        }
+        $internal = str_starts_with($text, '//');
+        $body = $internal ? ltrim(substr($text, 2)) : $text;
+        Tickets::reply($ticket, $agent, $body, 'staff_chat', $internal, $internal ? null : $media);
+        if (!$internal) {
+            self::react($m, '👌');
+        }
+    }
+
+    private static function react(array $m, string $emoji): void
+    {
+        Telegram::call('setMessageReaction', ['chat_id' => $m['chat']['id'], 'message_id' => $m['message_id'], 'reaction' => [['type' => 'emoji', 'emoji' => $emoji]]], 5);
+    }
+
+    private static function staffAssistant(array $m, array $agent, string $text): void
+    {
+        $ticket = StaffDesk::ticketFor($m);
+        Telegram::call('sendChatAction', ['chat_id' => $m['chat']['id'], 'action' => 'typing'] + (!empty($m['is_topic_message']) ? ['message_thread_id' => $m['message_thread_id']] : []), 5);
+        Jobs::push('staff_ai', [
+            'agent_id'   => (int) $agent['id'],
+            'chat_id'    => (int) $m['chat']['id'],
+            'thread_id'  => !empty($m['is_topic_message']) ? (int) $m['message_thread_id'] : null,
+            'message_id' => (int) $m['message_id'],
+            'ticket_id'  => $ticket['id'] ?? null,
+            'question'   => StaffAssistant::strip($text),
+        ]);
+    }
+
+    private static function macroList(string $query): string
+    {
+        $lines = [];
+        foreach (Macros::grouped() as $cat => $list) {
+            $items = array_filter($list, static fn($x) => $x['shortcut'] && ($query === '' || str_contains($x['shortcut'], mb_strtolower($query)) || mb_stripos($x['title'], $query) !== false));
+            if ($items) {
+                $lines[] = '<b>' . Telegram::escape($cat) . '</b>';
+                foreach ($items as $x) {
+                    $lines[] = '<code>!' . Telegram::escape($x['shortcut']) . '</code> — ' . Telegram::escape($x['title']);
+                }
             }
         }
+        return $lines ? ($query !== '' ? "Шаблона <code>!" . Telegram::escape($query) . "</code> нет. Похожие:\n" : "<b>Шаблоны</b> — отправьте команду в теме тикета:\n") . implode("\n", $lines) : 'Шаблонов пока нет: Панель → Шаблоны.';
     }
 
     private static function groupCommand(array $m, array $agent, string $cmd, string $args): void
@@ -206,6 +306,23 @@ final class TelegramBot
             return;
         }
 
+        if ($data === 'consent:yes' || preg_match('/^voice:(\d+)$/', $data, $vm)) {
+            $contact = Contacts::resolve('telegram', (string) $from['id'], trim(($from['first_name'] ?? '') . ' ' . ($from['last_name'] ?? '')), $from['username'] ?? null, $from['language_code'] ?? null);
+            if ($data === 'consent:yes') {
+                $answer('✓');
+                if (isset($q['message'])) {
+                    Telegram::call('editMessageReplyMarkup', ['chat_id' => $q['message']['chat']['id'], 'message_id' => $q['message']['message_id'], 'reply_markup' => ['inline_keyboard' => []]]);
+                }
+                if (!\Relay\Domain\Consent::has($contact)) {
+                    CustomerBot::accept($contact, 'telegram inline button «' . Texts::get('btn.consent', [], $contact['lang']) . '»');
+                }
+                return;
+            }
+            $answer('🔊');
+            Jobs::push('voice', ['contact_id' => (int) $contact['id'], 'turn_id' => (int) $vm[1]]);
+            return;
+        }
+
         if (!preg_match('/^(take|close|draft):(\d+)$/', $data, $mm)) {
             $answer();
             return;
@@ -219,7 +336,7 @@ final class TelegramBot
         switch ($mm[1]) {
             case 'take':
                 Tickets::assign($ticket, $agent);
-                StaffDesk::mirror($ticket, '🙋 <b>' . Telegram::escape($agent['name']) . '</b> взял(а) тикет');
+                StaffDesk::mirror($ticket, '🙋 <b>' . Telegram::escape(Agents::publicName($agent)) . '</b> взял(а) тикет');
                 $answer('Тикет ваш');
                 return;
             case 'close':
@@ -228,14 +345,7 @@ final class TelegramBot
                 return;
             case 'draft':
                 $answer('Пишу черновик…');
-                $history = array_map(
-                    static fn($r) => ['role' => $r['author'] === 'contact' ? 'user' : 'assistant', 'content' => $r['body']],
-                    array_filter(Tickets::messages((int) $ticket['id']), static fn($r) => !$r['is_internal'] && $r['author'] !== 'system')
-                );
-                $draft = Assistant::answer(array_values($history), 'draft');
-                StaffDesk::mirror($ticket, $draft
-                    ? "✨ <b>Черновик ИИ</b> — скопируйте, поправьте и отправьте реплаем:\n<code>" . Telegram::escape($draft) . '</code>'
-                    : '✨ ИИ недоступен: включите его в панели → Настройки.');
+                Jobs::push('draft', ['ticket_id' => (int) $ticket['id']]);
                 return;
         }
     }
@@ -263,6 +373,34 @@ final class TelegramBot
         ));
     }
 
+    private static function linkAccount(array $from, string $token): void
+    {
+        $invite = Invites::valid($token, 'link');
+        if (!$invite || !$invite['agent_id']) {
+            Telegram::send($from['id'], 'Ссылка для привязки недействительна или устарела. Создайте новую в панели → Профиль.');
+            return;
+        }
+        $other = Agents::byTelegram((int) $from['id']);
+        if ($other && (int) $other['id'] !== (int) $invite['agent_id']) {
+            Telegram::send($from['id'], 'Этот Telegram уже привязан к сотруднику ' . Telegram::escape(Agents::publicName($other)) . '.');
+            return;
+        }
+        DB::q('UPDATE agents SET telegram_id = ? WHERE id = ?', [(int) $from['id'], (int) $invite['agent_id']]);
+        Invites::consume($token, (int) $invite['agent_id']);
+        $agent = Agents::find((int) $invite['agent_id']);
+        Audit::log((int) $agent['id'], 'telegram_linked', (string) $from['id']);
+        Telegram::send($from['id'], sprintf(
+            "✅ Telegram привязан к аккаунту <b>%s</b> (%s).\nТеперь вы можете отвечать клиентам прямо в группе поддержки, а команды /stats и /panel работают здесь.",
+            Telegram::escape(Agents::publicName($agent)), Agents::ROLE_LABELS[$agent['role']]
+        ));
+    }
+
+    public static function linkUrl(string $token): string
+    {
+        $bot = ltrim((string) Settings::get('telegram.bot_username', ''), '@');
+        return "https://t.me/{$bot}?start=link_{$token}";
+    }
+
     private static function agentPrivateCommand(array $agent, string $text): void
     {
         if (str_starts_with($text, '/stats')) {
@@ -283,7 +421,10 @@ final class TelegramBot
     {
         return "<b>Команды команды</b>\n"
             . "Ответ клиенту — реплай на сообщение тикета (или любое сообщение в теме тикета).\n"
+            . "Фото, файлы и голосовые реплаем тоже уходят клиенту.\n"
             . "<code>//текст</code> — внутренняя заметка, клиент её не увидит.\n"
+            . "<code>!refund</code> — отправить шаблон, <code>!</code> — список шаблонов.\n"
+            . "@бот или «Релей, …» — системный менеджер: очередь, сводка, черновик, какой шаблон подходит.\n"
             . "/close [ID] — закрыть тикет\n/stats — сводка\n/agents — команда\n/invite [agent|manager] [часы] — пригласить\n"
             . "/warn /mute /kick /ban /unban — модерация (реплаем или ID, время 30m/2h/1d)\n/bind — сделать группу пультом поддержки\n/role · /version";
     }
@@ -297,14 +438,16 @@ final class TelegramBot
         Telegram::send($m['chat']['id'], $html, $extra);
     }
 
+    /** Media of a message; from_chat/message_id let the staff desk copy it as-is (copyMessage keeps quality). */
     private static function attachments(array $m): ?array
     {
+        $ref = ['from_chat' => $m['chat']['id'], 'message_id' => $m['message_id']];
         if (!empty($m['photo'])) {
-            return [['type' => 'photo', 'file_id' => end($m['photo'])['file_id']]];
+            return [['type' => 'photo', 'file_id' => end($m['photo'])['file_id']] + $ref];
         }
-        foreach (['document', 'video', 'voice', 'audio', 'sticker'] as $type) {
+        foreach (['animation', 'document', 'video', 'voice', 'audio', 'video_note', 'sticker'] as $type) {
             if (!empty($m[$type])) {
-                return [['type' => $type, 'file_id' => $m[$type]['file_id'], 'name' => $m[$type]['file_name'] ?? null]];
+                return [['type' => $type, 'file_id' => $m[$type]['file_id'], 'name' => $m[$type]['file_name'] ?? null] + $ref];
             }
         }
         return null;

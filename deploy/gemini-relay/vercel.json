@@ -1,0 +1,7 @@
+{
+  "rewrites": [
+    { "source": "/v1beta/:path*", "destination": "/api/g?p=v1beta/:path*" },
+    { "source": "/(bot\\d+:.*)", "destination": "/api/tg?p=$1" },
+    { "source": "/(file/bot\\d+:.*)", "destination": "/api/tg?p=$1" }
+  ]
+}

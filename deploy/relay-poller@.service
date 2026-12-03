@@ -1,0 +1,24 @@
+# Relay daemons: relay-poller@telegram, relay-poller@vk, relay-poller@jobs
+[Unit]
+Description=Relay %i daemon
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/relay
+ExecStart=/usr/bin/php8.3 -d memory_limit=256M -d opcache.enable_cli=1 /var/www/relay/bin/poller.php %i
+Restart=always
+RestartSec=2
+Nice=-2
+# hardening: the daemon only needs its own storage folder
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/www/relay/storage
+
+[Install]
+WantedBy=multi-user.target

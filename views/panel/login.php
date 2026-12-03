@@ -8,7 +8,7 @@
 </head>
 <body class="auth">
 <form class="auth__card" method="post" action="<?= e(url('panel/login')) ?>">
-  <img src="<?= e(asset('logo.svg')) ?>" width="52" height="52" alt="">
+  <?= logo(56) ?>
   <h1>Relay</h1>
   <p class="muted">Панель команды поддержки</p>
   <?php if ($error): ?><p class="alert"><?= e($error) ?></p><?php endif; ?>

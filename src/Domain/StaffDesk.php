@@ -21,12 +21,44 @@ final class StaffDesk
         return $id !== '' && Telegram::enabled() ? (int) $id : null;
     }
 
+    /** Topics are used only when the group is a forum AND the bot may manage topics; otherwise cards + replies. */
     public static function isForum(): bool
     {
-        return Settings::bool('telegram.staff_forum');
+        return Settings::bool('telegram.staff_forum') && Settings::bool('telegram.can_topics', true);
     }
 
-    public static function announce(array $ticket, array $contact, string $text, bool $isNew): void
+    /**
+     * Re-reads the staff group: forum on/off and the bot's rights. Called on /bind, on start of the poller,
+     * when the bot's rights change and every 10 minutes by the worker. Returns a short status for the panel.
+     */
+    public static function refresh(): array
+    {
+        $chat = self::chatId();
+        if ($chat === null) {
+            return ['ok' => false, 'text' => 'Группа команды не привязана'];
+        }
+        $info = Telegram::call('getChat', ['chat_id' => $chat]);
+        if (!($info['ok'] ?? false)) {
+            return ['ok' => false, 'text' => 'Бот не видит группу: ' . ($info['description'] ?? 'ошибка')];
+        }
+        $forum = !empty($info['result']['is_forum']);
+        $me = Telegram::call('getMe');
+        $member = Telegram::call('getChatMember', ['chat_id' => $chat, 'user_id' => (int) ($me['result']['id'] ?? 0)]);
+        $m = $member['result'] ?? [];
+        $admin = in_array($m['status'] ?? '', ['administrator', 'creator'], true);
+        $topics = $admin && (($m['status'] ?? '') === 'creator' || !empty($m['can_manage_topics']));
+        $was = Settings::bool('telegram.can_topics', true) && Settings::bool('telegram.staff_forum');
+        Settings::set('telegram.staff_forum', $forum ? '1' : '0');
+        Settings::set('telegram.can_topics', $topics ? '1' : '0');
+        Settings::set('telegram.staff_title', (string) ($info['result']['title'] ?? ''));
+        if ($forum && !$topics && $was !== false && \Relay\Core\Kv::once('warn_topics', 6 * 3600)) {
+            Telegram::send($chat, "⚠️ <b>Relay</b>: включите боту право <b>«Управление темами»</b> (Настройки группы → Администраторы → бот). Пока его нет, тикеты приходят карточками в общий чат — отвечайте на них реплаем.");
+        }
+        $text = ($info['result']['title'] ?? 'группа') . ' · ' . ($forum ? ($topics ? 'темы на каждый тикет' : 'форум, но нет права «Управление темами» → карточки') : 'обычная группа → карточки');
+        return ['ok' => $admin, 'forum' => $forum, 'topics' => $topics, 'admin' => $admin, 'text' => $admin ? $text : 'Бот не администратор группы — выдайте права'];
+    }
+
+    public static function announce(array $ticket, array $contact, string $text, bool $isNew, ?array $attachments = null): void
     {
         $chat = self::chatId();
         if ($chat === null) {
@@ -46,6 +78,9 @@ final class StaffDesk
                     'icon_color' => $ticket['category'] === 'complaint' ? 0xFF93B2 : ($ticket['category'] === 'bug' ? 0xFFD67E : 0x6FB9F0),
                 ]);
                 $topic = $res['result']['message_thread_id'] ?? null;
+                if ($topic === null && preg_match('~rights|not enough|CHAT_ADMIN_REQUIRED|not a forum~i', (string) ($res['description'] ?? ''))) {
+                    Settings::set('telegram.can_topics', '0'); // stop trying; the health check tells the owner what to fix
+                }
             }
             $card = sprintf(
                 "%s <b>#%s</b> · %s\n%s · %s\n\n%s",
@@ -67,10 +102,16 @@ final class StaffDesk
                 $extra['message_thread_id'] = $topic;
             }
             $mid = Telegram::send($chat, $card, $extra);
+            if ($mid === null && $topic) { // topic got deleted between calls: fall back to the main chat
+                unset($extra['message_thread_id']);
+                $topic = null;
+                $mid = Telegram::send($chat, $card, $extra);
+            }
             DB::q('UPDATE tickets SET staff_topic_id = ?, staff_card_id = ? WHERE id = ?', [$topic, $mid, $ticket['id']]);
             if ($mid) {
                 self::link($chat, $mid, (int) $ticket['id']);
             }
+            self::relayMedia($chat, Tickets::find((int) $ticket['id']), $attachments);
             return;
         }
 
@@ -88,10 +129,38 @@ final class StaffDesk
         if ($mid) {
             self::link($chat, $mid, (int) $ticket['id']);
         }
+        self::relayMedia($chat, $ticket, $attachments);
+    }
+
+    /** Customer files go to the ticket topic as real files (photos stay photos), not as "[attachment]". */
+    private static function relayMedia(int $chat, array $ticket, ?array $attachments): void
+    {
+        foreach (array_slice($attachments ?? [], 0, 10) as $a) {
+            $extra = ['disable_notification' => true];
+            if ($ticket['staff_topic_id']) {
+                $extra['message_thread_id'] = (int) $ticket['staff_topic_id'];
+            } elseif ($ticket['staff_card_id']) {
+                $extra['reply_parameters'] = ['message_id' => (int) $ticket['staff_card_id'], 'allow_sending_without_reply' => true];
+            }
+            $mid = null;
+            if (isset($a['from_chat'], $a['message_id'])) {
+                $res = Telegram::call('copyMessage', ['chat_id' => $chat, 'from_chat_id' => $a['from_chat'], 'message_id' => $a['message_id']] + $extra);
+                $mid = ($res['ok'] ?? false) ? (int) $res['result']['message_id'] : null;
+            } elseif (!empty($a['url']) && in_array($a['type'], ['photo', 'document', 'sticker_img', 'voice'], true)) {
+                $type = $a['type'] === 'sticker_img' ? 'photo' : ($a['type'] === 'voice' ? 'document' : $a['type']);
+                $mid = Telegram::sendMedia($chat, ['type' => $type, 'url' => $a['url']], !empty($a['text']) ? '🎙 ' . Telegram::escape($a['text']) : '', $extra);
+            }
+            if ($mid === null && !empty($a['url'])) {
+                $mid = Telegram::send($chat, '📎 <a href="' . Telegram::escape($a['url']) . '">' . Telegram::escape($a['name'] ?? $a['type']) . '</a>', $extra);
+            }
+            if ($mid) {
+                self::link($chat, $mid, (int) $ticket['id']);
+            }
+        }
     }
 
     /** Copies panel activity into the staff chat so the team sees everything in one place. */
-    public static function mirror(array $ticket, string $html): void
+    public static function mirror(array $ticket, string $html, bool $loud = false): void
     {
         $chat = self::chatId();
         if ($chat === null) {
@@ -102,7 +171,7 @@ final class StaffDesk
         if (!$extra && $ticket['staff_card_id']) {
             $extra['reply_parameters'] = ['message_id' => (int) $ticket['staff_card_id'], 'allow_sending_without_reply' => true];
         }
-        $mid = Telegram::send($chat, $html, $extra + ['disable_notification' => true]);
+        $mid = Telegram::send($chat, $html, $extra + ['disable_notification' => !$loud]);
         if ($mid) {
             self::link($chat, $mid, (int) $ticket['id']);
         }

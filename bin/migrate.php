@@ -24,3 +24,11 @@ foreach ($files as $file) {
     $applied++;
 }
 echo $applied ? "migrations: $applied applied\n" : "migrations: up to date\n";
+
+// Built-in reply templates (only missing ones are added; edited templates are never overwritten).
+if (DB::val("SHOW COLUMNS FROM macros LIKE 'shortcut'")) {
+    $n = \Relay\Domain\Macros::seed();
+    if ($n) {
+        echo "templates: $n added\n";
+    }
+}

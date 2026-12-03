@@ -17,9 +17,13 @@ use Relay\Core\Response;
 use Relay\Core\Settings;
 use Relay\Core\View;
 use Relay\Domain\Agents;
+use Relay\Domain\Consent;
 use Relay\Domain\Contacts;
 use Relay\Domain\Delivery;
+use Relay\Domain\Health;
 use Relay\Domain\Invites;
+use Relay\Domain\Macros;
+use Relay\Domain\StaffDesk;
 use Relay\Domain\Stats;
 use Relay\Domain\Tickets;
 
@@ -229,9 +233,10 @@ final class Panel
             'contact'  => $contact,
             'messages' => Tickets::messages((int) $ticket['id']),
             'history'  => $history,
-            'agents'   => DB::all('SELECT id, name FROM agents WHERE is_active = 1 ORDER BY name'),
-            'macros'   => DB::all('SELECT * FROM macros ORDER BY title'),
+            'agents'   => DB::all('SELECT id, name, number FROM agents WHERE is_active = 1 ORDER BY number'),
+            'macros'   => Macros::grouped(),
             'aiReady'  => Assistant::enabled(),
+            'consent'  => Consent::lastFor((int) $contact['id']),
         ], '#' . $ticket['public_id']);
     }
 
@@ -270,13 +275,26 @@ final class Panel
                 if ($text === '') {
                     break;
                 }
-                $text = strtr($text, ['{agent}' => $agent['name'], '{name}' => Contacts::find((int) $ticket['contact_id'])['name'] ?? '']);
+                $text = Macros::render($text, $ticket, Contacts::find((int) $ticket['contact_id']), $agent);
+                if (($mid = (int) Request::input('macro_id')) && ($m = Macros::find($mid))) {
+                    Macros::used($mid);
+                }
                 Tickets::reply($ticket, $agent, $text, 'panel', isset($_POST['internal']));
                 if (isset($_POST['close'])) {
                     Tickets::close(Tickets::find((int) $ticket['id']), $agent);
                 }
                 if (Request::wantsJson()) {
                     Response::json(['ok' => true]);
+                    return;
+                }
+                break;
+            case 'macro':
+                $macro = Macros::find((int) Request::input('macro_id'));
+                if ($macro && $ticket['status'] !== 'closed') {
+                    Tickets::replyWithMacro($ticket, $agent, $macro, 'panel');
+                }
+                if (Request::wantsJson()) {
+                    Response::json(['ok' => (bool) $macro]);
                     return;
                 }
                 break;
@@ -315,6 +333,59 @@ final class Panel
                 return;
         }
         Response::redirect($back);
+    }
+
+    /** Streams a customer's attachment (Telegram file_id or VK url) to a signed-in agent; cached on disk. */
+    public static function file(string $messageId, string $index): void
+    {
+        if (!self::guard()) {
+            return;
+        }
+        $raw = DB::val('SELECT attachments FROM messages WHERE id = ?', [(int) $messageId]);
+        $att = $raw ? (json_decode((string) $raw, true)[(int) $index] ?? null) : null;
+        if (!$att) {
+            Response::error(404);
+            return;
+        }
+        $key = md5(($att['file_id'] ?? '') . ($att['url'] ?? ''));
+        $dir = APP_ROOT . '/storage/files';
+        $cached = glob("$dir/$key.*") ?: [];
+        if ($cached) {
+            $path = $cached[0];
+        } else {
+            $bytes = null;
+            $ext = 'bin';
+            if (!empty($att['file_id'])) {
+                if ($got = Telegram::download((string) $att['file_id'])) {
+                    [$bytes, $remote] = $got;
+                    $ext = strtolower(pathinfo($remote, PATHINFO_EXTENSION)) ?: 'bin';
+                }
+            } elseif (!empty($att['url']) && preg_match('~^https://[\w.-]*(vk\.com|vk\.me|userapi\.com|vkuserphoto\.ru|vk-cdn\.net|vkuseraudio\.net)/~', (string) $att['url'])) {
+                $res = \Relay\Core\Http::get((string) $att['url'], 30);
+                if ($res['code'] === 200) {
+                    $bytes = $res['raw'];
+                    $ext = strtolower(pathinfo((string) parse_url((string) $att['url'], PHP_URL_PATH), PATHINFO_EXTENSION)) ?: 'jpg';
+                }
+            }
+            if ($bytes === null) {
+                Response::error(404);
+                return;
+            }
+            @mkdir($dir, 0770, true);
+            $ext = preg_replace('~[^a-z0-9]~', '', $ext) ?: 'bin';
+            $path = "$dir/$key.$ext";
+            file_put_contents($path, $bytes);
+        }
+        $ext = pathinfo($path, PATHINFO_EXTENSION);
+        $types = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'gif' => 'image/gif', 'mp4' => 'video/mp4', 'oga' => 'audio/ogg', 'ogg' => 'audio/ogg', 'mp3' => 'audio/mpeg', 'pdf' => 'application/pdf'];
+        $type = $types[$ext] ?? 'application/octet-stream';
+        header('Content-Type: ' . $type);
+        header("Content-Security-Policy: default-src 'none'; sandbox");
+        header('Cache-Control: private, max-age=86400');
+        $inline = str_starts_with($type, 'image/') || str_starts_with($type, 'audio/') || str_starts_with($type, 'video/');
+        header('Content-Disposition: ' . ($inline ? 'inline' : 'attachment') . '; filename="' . preg_replace('~[^\w.-]~u', '_', (string) ($att['name'] ?? "file.$ext")) . '"');
+        header('Content-Length: ' . filesize($path));
+        readfile($path);
     }
 
     // ── team ────────────────────────────────────────────────────────────
@@ -382,6 +453,28 @@ final class Panel
         if (mb_strlen($name) >= 2) {
             DB::q('UPDATE agents SET name = ? WHERE id = ?', [mb_substr($name, 0, 80), $agent['id']]);
         }
+        $sig = Request::input('signature');
+        DB::q('UPDATE agents SET signature = ? WHERE id = ?', [$sig !== '' ? mb_substr($sig, 0, 120) : null, $agent['id']]);
+        if (Request::input('op') === 'avatar') {
+            DB::q('UPDATE agents SET avatar_seed = ? WHERE id = ?', [bin2hex(random_bytes(6)), $agent['id']]);
+            Response::redirect('panel/team', 'Новая аватарка готова.');
+            return;
+        }
+        if (Request::input('op') === 'link_telegram') {
+            if (!Settings::get('telegram.bot_username')) {
+                Response::redirect('panel/team', 'Сначала подключите Telegram-бота в настройках.');
+                return;
+            }
+            $token = Invites::create('link', null, (int) $agent['id'], (int) $agent['id'], 1);
+            $_SESSION['new_link'] = ['telegram' => TelegramBot::linkUrl($token), 'web' => null, 'link' => true];
+            Response::redirect('panel/team', 'Откройте ссылку в Telegram в течение часа — аккаунт привяжется автоматически.');
+            return;
+        }
+        if (Request::input('op') === 'unlink_telegram') {
+            DB::q('UPDATE agents SET telegram_id = NULL WHERE id = ?', [$agent['id']]);
+            Response::redirect('panel/team', 'Telegram отвязан.');
+            return;
+        }
         $tg = Request::input('telegram_id');
         if ($tg !== '' && ctype_digit($tg)) {
             try {
@@ -396,24 +489,39 @@ final class Panel
 
     // ── settings, macros, broadcast, audit ──────────────────────────────
 
+    /** Plain (non-secret) settings editable in the panel, field name = key with dots → underscores. */
+    private const PLAIN = [
+        'brand.name', 'brand.partner', 'support.hours',
+        'telegram.bot_username', 'telegram.staff_chat', 'telegram.mode', 'telegram.api_base',
+        'vk.group_id', 'vk.confirmation', 'vk.mode',
+        'ai.provider', 'ai.gemini_model', 'ai.gemini_base', 'ai.base_url', 'ai.model', 'ai.knowledge',
+        'voice.name', 'voice.style',
+        'sla.minutes', 'sla.autoclose_hours',
+        'legal.operator', 'legal.operator_short', 'legal.status', 'legal.inn', 'legal.email', 'legal.telegram', 'legal.site', 'legal.city',
+    ];
+    private const FLAGS = ['ai.enabled' => false, 'voice.enabled' => false, 'voice.auto' => false, 'legal.consent_required' => true];
+    private const SECRETS = ['telegram.token', 'telegram.proxy', 'vk.token', 'vk.secret', 'ai.key', 'ai.gemini_key', 'ai.gemini_relay_secret', 'ai.proxy'];
+
     public static function settings(): void
     {
         if (!self::guard('admin')) {
             return;
         }
-        $keys = ['brand.name', 'brand.partner', 'telegram.bot_username', 'telegram.staff_chat', 'vk.group_id', 'vk.confirmation', 'ai.enabled', 'ai.base_url', 'ai.model', 'ai.knowledge', 'support.hours'];
         $values = [];
-        foreach ($keys as $k) {
+        foreach (self::PLAIN as $k) {
             $values[$k] = (string) Settings::get($k, '');
+        }
+        foreach (self::FLAGS as $k => $def) {
+            $values[$k] = Settings::bool($k, $def);
         }
         foreach (Settings::SECRET as $k) {
             $values[$k] = (string) Settings::get($k, '') !== '';
         }
         self::page('settings', [
-            'values'  => $values,
-            'macros'  => DB::all('SELECT * FROM macros ORDER BY title'),
-            'webhook' => Telegram::enabled() ? (Telegram::call('getWebhookInfo')['result'] ?? null) : null,
-            'vkUrl'   => Config::url('hooks/vk'),
+            'values' => $values,
+            'health' => Health::report(),
+            'vkUrl'  => Config::url('hooks/vk'),
+            'legal'  => Consent::links(),
         ], 'Настройки');
     }
 
@@ -422,22 +530,28 @@ final class Panel
         if (!$agent = self::guard('admin')) {
             return;
         }
-        $plain = ['brand.name', 'brand.partner', 'telegram.bot_username', 'telegram.staff_chat', 'vk.group_id', 'vk.confirmation', 'ai.base_url', 'ai.model', 'ai.knowledge', 'support.hours'];
-        foreach ($plain as $k) {
+        $oldMode = (string) Settings::get('telegram.mode', 'polling');
+        foreach (self::PLAIN as $k) {
             $field = str_replace('.', '_', $k);
             if (isset($_POST[$field])) {
                 Settings::set($k, trim((string) $_POST[$field]));
             }
         }
-        Settings::set('ai.enabled', isset($_POST['ai_enabled']) ? '1' : '0');
-        foreach (['telegram.token', 'vk.token', 'vk.secret', 'ai.key'] as $k) {
-            $v = trim((string) ($_POST[str_replace('.', '_', $k)] ?? ''));
-            if ($v !== '') {
-                Settings::set($k, $v); // empty field = keep the current secret
+        if (isset($_POST['_flags'])) {
+            foreach (self::FLAGS as $k => $def) {
+                Settings::set($k, isset($_POST[str_replace('.', '_', $k)]) ? '1' : '0');
             }
         }
+        foreach (self::SECRETS as $k) {
+            $field = str_replace('.', '_', $k);
+            $v = trim((string) ($_POST[$field] ?? ''));
+            if ($v !== '') {
+                Settings::set($k, $v === '-' ? '' : $v); // empty = keep, "-" = erase
+            }
+        }
+        \Relay\Core\Kv::delete('ai.down_until');
         $notes = ['Настройки сохранены.'];
-        if (isset($_POST['telegram_token']) && trim((string) $_POST['telegram_token']) !== '') {
+        if (trim((string) ($_POST['telegram_token'] ?? '')) !== '' || (string) Settings::get('telegram.mode', 'polling') !== $oldMode) {
             $notes[] = self::connectTelegram();
         }
         Audit::log((int) $agent['id'], 'settings_saved', '', Request::ip());
@@ -449,44 +563,137 @@ final class Panel
         if (!$agent = self::guard('admin')) {
             return;
         }
-        Response::redirect('panel/settings', self::connectTelegram());
+        $msg = self::connectTelegram();
+        $staff = StaffDesk::refresh();
+        Response::redirect('panel/settings', $msg . ' Группа: ' . $staff['text'] . '.');
     }
 
-    /** Validates the token, stores the bot username and registers the webhook. */
+    /** Validates the token, stores the bot username, sets commands and the receive mode. */
     private static function connectTelegram(): string
     {
         $me = Telegram::call('getMe');
         if (!($me['ok'] ?? false)) {
-            return 'Telegram: токен не подходит (' . ($me['description'] ?? 'нет ответа') . ').';
+            return 'Telegram: токен не подходит или API недоступен (' . ($me['description'] ?? 'нет ответа') . ').';
         }
         Settings::set('telegram.bot_username', (string) $me['result']['username']);
+        Telegram::setCommands();
+        if ((string) Settings::get('telegram.mode', 'polling') === 'polling') {
+            Telegram::call('deleteWebhook', ['drop_pending_updates' => false]);
+            return "Telegram: бот @{$me['result']['username']} работает через long polling — входящие соединения не нужны.";
+        }
         $secret = (string) Settings::get('telegram.secret', '');
         if ($secret === '') {
             $secret = bin2hex(random_bytes(24));
             Settings::set('telegram.secret', $secret);
         }
         $res = Telegram::setWebhook(Config::url('hooks/telegram'), $secret);
-        Telegram::call('setMyCommands', ['commands' => [['command' => 'start', 'description' => 'Начать / меню поддержки']]]);
         return ($res['ok'] ?? false)
             ? "Telegram: бот @{$me['result']['username']} подключён, вебхук установлен."
             : 'Telegram: вебхук не установлен — ' . ($res['description'] ?? 'ошибка');
     }
 
+    /** One click: paste the community token, everything else is configured automatically. */
+    public static function vkConnect(): void
+    {
+        if (!$agent = self::guard('admin')) {
+            return;
+        }
+        $token = trim((string) ($_POST['vk_token'] ?? ''));
+        if ($token === '') {
+            $token = (string) Settings::get('vk.token', '');
+        }
+        if ($token === '') {
+            Response::redirect('panel/settings#vk', 'Вставьте ключ доступа сообщества.');
+            return;
+        }
+        [$ok, $group, $steps] = Vk::connect($token);
+        if ($ok) {
+            Settings::set('vk.token', $token);
+            Settings::set('vk.group_id', (string) $group['id']);
+            Settings::set('vk.mode', 'longpoll');
+            \Relay\Core\Kv::delete('vk.ts');
+            Audit::log((int) $agent['id'], 'vk_connected', 'club' . $group['id'], Request::ip());
+        }
+        Response::redirect('panel/settings#vk', 'ВКонтакте: ' . implode('; ', $steps) . '.');
+    }
+
+    /** Sends a tiny prompt through the configured providers and reports which one answered. */
+    public static function aiTest(): void
+    {
+        if (!self::guard('admin')) {
+            return;
+        }
+        \Relay\Core\Kv::delete('ai.down_until');
+        $t = hrtime(true);
+        $answer = Assistant::answerWith('Ответь одним коротким предложением по-русски.', [['role' => 'user', 'content' => 'Скажи, что ты на связи.']]);
+        $ms = (int) ((hrtime(true) - $t) / 1e6);
+        [, $provider] = array_pad(explode('|', (string) \Relay\Core\Kv::get('ai.last_ok', '')), 2, '');
+        if (Request::wantsJson()) {
+            Response::json($answer
+                ? ['ok' => true, 'text' => "$provider · {$ms} мс: «" . mb_substr($answer, 0, 160) . '»']
+                : ['ok' => false, 'text' => 'Не ответил: ' . mb_substr((string) (Assistant::$lastError ?? 'нет провайдеров'), 0, 240)]);
+            return;
+        }
+        Response::redirect('panel/settings#ai', $answer
+            ? "ИИ отвечает ($provider, {$ms} мс): «" . mb_substr($answer, 0, 120) . '»'
+            : 'ИИ не ответил: ' . mb_substr((string) (Assistant::$lastError ?? 'нет провайдеров'), 0, 200));
+    }
+
+    /** Synthesises a sample phrase with the chosen voice and returns OGG/Opus for the browser player. */
+    public static function voiceTest(): void
+    {
+        if (!self::guard('admin')) {
+            return;
+        }
+        $file = \Relay\AI\Voice::synth('Здравствуйте! Это служба поддержки. Мы уже разбираемся с вашим вопросом.');
+        if (!$file) {
+            Response::json(['error' => 'Не удалось синтезировать: нужен ключ Gemini и ffmpeg'], 503);
+            return;
+        }
+        header('Content-Type: audio/ogg');
+        header('Cache-Control: no-store');
+        readfile($file);
+    }
+
+    // ── reply templates ─────────────────────────────────────────────────
+
+    public static function macros(): void
+    {
+        if (!self::guard()) {
+            return;
+        }
+        $edit = isset($_GET['edit']) ? Macros::find((int) $_GET['edit']) : null;
+        self::page('macros', ['groups' => Macros::grouped(), 'edit' => $edit, 'isNew' => isset($_GET['new'])], 'Шаблоны');
+    }
+
     public static function macroSave(): void
     {
-        if (!self::guard('manager')) {
+        if (!$agent = self::guard('manager')) {
             return;
         }
         $id = (int) Request::input('id');
-        $title = Request::input('title');
-        $body = Request::input('body');
-        if (Request::input('delete') === '1' && $id) {
-            DB::q('DELETE FROM macros WHERE id = ?', [$id]);
-        } elseif ($title !== '' && $body !== '') {
-            $id ? DB::q('UPDATE macros SET title = ?, body = ? WHERE id = ?', [mb_substr($title, 0, 80), $body, $id])
-                : DB::insert('macros', ['title' => mb_substr($title, 0, 80), 'body' => $body]);
+        if (Request::input('op') === 'seed') {
+            $n = Macros::seed();
+            Response::redirect('panel/macros', $n ? "Добавлено шаблонов из библиотеки: $n." : 'Все шаблоны библиотеки уже на месте.');
+            return;
         }
-        Response::redirect('panel/settings#macros', 'Шаблоны обновлены.');
+        if (Request::input('op') === 'delete' && $id) {
+            DB::q('DELETE FROM macros WHERE id = ?', [$id]);
+            Audit::log((int) $agent['id'], 'macro_deleted', (string) $id, Request::ip());
+            Response::redirect('panel/macros', 'Шаблон удалён.');
+            return;
+        }
+        if (Request::input('title') === '' || Request::input('body') === '') {
+            Response::redirect('panel/macros' . ($id ? '?edit=' . $id : '?new'), 'Нужны название и текст.');
+            return;
+        }
+        try {
+            $id = Macros::save($id ?: null, $_POST);
+        } catch (\PDOException) {
+            Response::redirect('panel/macros' . ($id ? '?edit=' . $id : '?new'), 'Такая команда уже занята другим шаблоном.');
+            return;
+        }
+        Response::redirect('panel/macros#m' . $id, 'Шаблон сохранён.');
     }
 
     public static function broadcastForm(): void
@@ -494,7 +701,7 @@ final class Panel
         if (!self::guard('manager')) {
             return;
         }
-        $reach = array_column(DB::all("SELECT channel, COUNT(*) n FROM contacts WHERE is_blocked = 0 AND channel <> 'web' AND (banned_until IS NULL OR banned_until < NOW()) GROUP BY channel"), 'n', 'channel');
+        $reach = array_column(DB::all("SELECT channel, COUNT(*) n FROM contacts WHERE is_blocked = 0 AND channel <> 'web' AND consent_version IS NOT NULL AND (banned_until IS NULL OR banned_until < NOW()) GROUP BY channel"), 'n', 'channel');
         $queued = (int) DB::val('SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL AND attempts < 5');
         self::page('broadcast', ['reach' => $reach, 'queued' => $queued], 'Рассылка');
     }
@@ -511,7 +718,7 @@ final class Panel
             return;
         }
         $in = implode(',', array_fill(0, count($channels), '?'));
-        $rows = DB::all("SELECT channel, external_id FROM contacts WHERE is_blocked = 0 AND channel IN ($in) AND (banned_until IS NULL OR banned_until < NOW())", $channels);
+        $rows = DB::all("SELECT channel, external_id FROM contacts WHERE is_blocked = 0 AND channel IN ($in) AND consent_version IS NOT NULL AND (banned_until IS NULL OR banned_until < NOW())", $channels);
         $html = Telegram::escape($text);
         foreach ($rows as $i => $r) {
             Delivery::enqueue($r['channel'], (string) $r['external_id'], $html, null, intdiv($i, 20)); // ~20 per second

@@ -13,15 +13,17 @@ $active = static fn(string $p) => str_ends_with(rtrim((string) $path, '/'), $p) 
 <meta name="robots" content="noindex">
 <title><?= e($title) ?> · Relay</title>
 <link rel="icon" href="<?= e(url('favicon.svg')) ?>" type="image/svg+xml">
+<link rel="preload" href="<?= e(asset('fonts/onest-cyrillic.woff2')) ?>" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="<?= e(asset('panel.css')) ?>">
 <script src="<?= e(asset('panel.js')) ?>" defer></script>
 </head>
 <body>
 <aside class="side">
-  <a class="side__brand" href="<?= e(url('panel')) ?>"><img src="<?= e(asset('logo.svg')) ?>" width="30" height="30" alt="">Relay</a>
+  <a class="side__brand" href="<?= e(url('panel')) ?>"><?= logo(32) ?>Relay</a>
   <nav class="side__nav">
     <a class="<?= $active('/panel') ?>" href="<?= e(url('panel')) ?>"><span>◧</span>Обзор</a>
     <a class="<?= $active('/panel/tickets') ?>" href="<?= e(url('panel/tickets')) ?>"><span>✉</span>Тикеты<?php if ((int) ($counts['open'] ?? 0)): ?><em data-open-count><?= (int) $counts['open'] ?></em><?php endif; ?></a>
+    <a class="<?= $active('/panel/macros') ?>" href="<?= e(url('panel/macros')) ?>"><span>▤</span>Шаблоны</a>
     <a class="<?= $active('/panel/team') ?>" href="<?= e(url('panel/team')) ?>"><span>◎</span>Команда</a>
     <?php if (Auth::can('manager', $agent)): ?><a class="<?= $active('/panel/broadcast') ?>" href="<?= e(url('panel/broadcast')) ?>"><span>➚</span>Рассылка</a><?php endif; ?>
     <?php if (Auth::can('admin', $agent)): ?>
@@ -30,8 +32,8 @@ $active = static fn(string $p) => str_ends_with(rtrim((string) $path, '/'), $p) 
     <?php endif; ?>
   </nav>
   <div class="side__me">
-    <span class="ava"><?= e(mb_substr($agent['name'], 0, 1)) ?></span>
-    <div><b><?= e($agent['name']) ?></b><small><?= e(Agents::ROLE_LABELS[$agent['role']]) ?></small></div>
+    <img class="ava-img" src="<?= e(Agents::avatarUrl($agent)) ?>" width="36" height="36" alt="">
+    <div><b><?= e($agent['name']) ?></b><small><?= e(Agents::tag($agent)) ?> · <?= e(Agents::ROLE_LABELS[$agent['role']]) ?></small></div>
     <form method="post" action="<?= e(url('panel/logout')) ?>"><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><button class="icon-btn" title="Выйти" aria-label="Выйти">⎋</button></form>
   </div>
 </aside>

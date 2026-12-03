@@ -5,9 +5,14 @@ use Relay\Domain\Agents;
 <header class="head"><h1>Команда</h1></header>
 <?php if ($newLink): ?>
   <div class="panel panel--accent">
-    <h2><?= isset($newLink['reset']) ? 'Ссылка для смены пароля: ' . e($newLink['reset']) : 'Ссылка-приглашение' ?></h2>
-    <?php if (!empty($newLink['telegram'])): ?><p class="small muted">Через Telegram (сразу привяжет аккаунт):</p><div class="copy"><input readonly value="<?= e($newLink['telegram']) ?>"><button type="button" class="btn btn--ghost btn--sm" data-copy>Копировать</button></div><?php endif; ?>
-    <p class="small muted">Через браузер:</p><div class="copy"><input readonly value="<?= e($newLink['web']) ?>"><button type="button" class="btn btn--ghost btn--sm" data-copy>Копировать</button></div>
+    <h2><?= isset($newLink['reset']) ? 'Ссылка для смены пароля: ' . e($newLink['reset']) : (!empty($newLink['link']) ? 'Привязка Telegram' : 'Ссылка-приглашение') ?></h2>
+    <?php if (!empty($newLink['link'])): ?>
+      <p class="small muted">Откройте ссылку с телефона или компьютера, где установлен ваш Telegram, и нажмите «Запустить». Ссылка одноразовая и действует час.</p>
+      <div class="copy"><input readonly value="<?= e($newLink['telegram']) ?>"><button type="button" class="btn btn--ghost btn--sm" data-copy>Копировать</button><a class="btn btn--primary btn--sm" href="<?= e($newLink['telegram']) ?>" target="_blank" rel="noopener">Открыть Telegram</a></div>
+    <?php else: ?>
+      <?php if (!empty($newLink['telegram'])): ?><p class="small muted">Через Telegram (сразу привяжет аккаунт):</p><div class="copy"><input readonly value="<?= e($newLink['telegram']) ?>"><button type="button" class="btn btn--ghost btn--sm" data-copy>Копировать</button></div><?php endif; ?>
+      <?php if (!empty($newLink['web'])): ?><p class="small muted">Через браузер:</p><div class="copy"><input readonly value="<?= e($newLink['web']) ?>"><button type="button" class="btn btn--ghost btn--sm" data-copy>Копировать</button></div><?php endif; ?>
+    <?php endif; ?>
   </div>
 <?php endif; ?>
 <section class="grid2 grid2--wide">
@@ -17,7 +22,7 @@ use Relay\Domain\Agents;
       <tbody>
       <?php foreach ($agents as $a): $manage = Agents::canManage($agent, $a); ?>
         <tr class="<?= $a['is_active'] ? '' : 'is-off' ?>">
-          <td><span class="ava"><?= e(mb_substr($a['name'], 0, 1)) ?></span> <?= e($a['name']) ?><?= $a['telegram_id'] ? ' <span class="muted small" title="Telegram привязан">✈</span>' : '' ?></td>
+          <td><span class="who"><img class="ava-img" src="<?= e(Agents::avatarUrl($a)) ?>" width="34" height="34" alt="" loading="lazy"><span><b><?= e($a['name']) ?></b><small><?= e(Agents::tag($a)) ?><?= $a['telegram_id'] ? ' · <span title="Telegram привязан">✈ Telegram</span>' : ' · <span class="warn" title="Не сможет отвечать из группы">без Telegram</span>' ?></small></span></span></td>
           <td>
             <?php if ($manage): ?>
               <form method="post" action="<?= e(url('panel/team/' . $a['id'])) ?>" data-autosubmit><input type="hidden" name="_csrf" value="<?= e($csrf) ?>"><input type="hidden" name="op" value="role">
@@ -50,9 +55,16 @@ use Relay\Domain\Agents;
     <?php endif; ?>
     <form class="panel stack" method="post" action="<?= e(url('panel/team/profile')) ?>">
       <h2>Мой профиль</h2>
+      <div class="me-card"><img src="<?= e(Agents::avatarUrl($agent)) ?>" width="64" height="64" alt=""><div><b><?= e($agent['name']) ?></b><span><?= e(Agents::tag($agent)) ?> · <?= e(Agents::ROLE_LABELS[$agent['role']]) ?></span></div><button class="icon-btn" name="op" value="avatar" title="Сгенерировать новую аватарку">⟳</button></div>
       <input type="hidden" name="_csrf" value="<?= e($csrf) ?>">
-      <label>Имя (видят клиенты)<input name="name" value="<?= e($agent['name']) ?>" maxlength="80"></label>
-      <label>Telegram ID — чтобы отвечать из группы<input name="telegram_id" value="<?= e($agent['telegram_id'] ?? '') ?>" inputmode="numeric" placeholder="узнать: @userinfobot"></label>
+      <label>Имя (видят клиенты вместе с номером)<input name="name" value="<?= e($agent['name']) ?>" maxlength="80"></label>
+      <label>Подпись в конце ответа (необязательно)<input name="signature" value="<?= e($agent['signature'] ?? '') ?>" maxlength="120" placeholder="Хорошего дня!"></label>
+      <?php if ($agent['telegram_id']): ?>
+        <p class="small">Telegram привязан ✓ <button class="btn btn--ghost btn--sm" name="op" value="unlink_telegram" data-confirm="Отвязать Telegram?">Отвязать</button></p>
+      <?php else: ?>
+        <button class="btn btn--primary" name="op" value="link_telegram">Привязать Telegram</button>
+        <p class="small muted">Без привязки нельзя отвечать клиентам из рабочей группы.</p>
+      <?php endif; ?>
       <button class="btn btn--ghost">Сохранить</button>
     </form>
   </div>

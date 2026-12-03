@@ -82,6 +82,16 @@ sudo -u www-data $PHP "$APP/bin/migrate.php"
 $PHP "$APP/bin/create-owner.php" /root/relay-owner.txt
 chown -R www-data:www-data "$APP/storage"
 
+log "daemons"
+cp "$SRC/deploy/relay-poller@.service" /etc/systemd/system/relay-poller@.service
+systemctl daemon-reload
+for r in telegram vk jobs; do
+  systemctl enable "relay-poller@$r" >/dev/null 2>&1 || true
+  systemctl restart "relay-poller@$r"
+done
+sleep 2
+for r in telegram vk jobs; do printf '%-22s %s\n' "relay-poller@$r" "$(systemctl is-active relay-poller@$r)"; done
+
 log "cron"
 CRON_LINE="* * * * * $PHP $APP/bin/worker.php >/dev/null 2>&1"
 ( crontab -u www-data -l 2>/dev/null | grep -v "$APP/bin/worker.php" || true; echo "$CRON_LINE" ) | crontab -u www-data -
@@ -114,6 +124,9 @@ if [ "$INCLUDED" = 1 ]; then
   check /relay/api/health 200 || FAIL=1
   check /relay/config.php 404 || FAIL=1
   check /relay/assets/landing.css 200 || FAIL=1
+  check /relay/legal/privacy 200 || FAIL=1
+  check /relay/legal/consent 200 || FAIL=1
+  check /relay/legal/offer 200 || FAIL=1
   check / 200 || FAIL=1
   curl -s --resolve rxdyon.tech:443:127.0.0.1 https://rxdyon.tech/relay/api/health | grep -q '"ok":true' || FAIL=1
 else
@@ -127,6 +140,7 @@ if [ "$FAIL" = 1 ]; then
     rm -rf "$APP.failed"; mv "$APP" "$APP.failed"
     tar -C /var/www -xzf "$BACKUP_DIR/files-$STAMP.tgz"
     systemctl reload php8.3-fpm 2>/dev/null || true
+    for r in telegram vk jobs; do systemctl restart "relay-poller@$r" 2>/dev/null || true; done
   fi
   tail -20 "$APP.failed/storage/logs/"*.log 2>/dev/null || true
   exit 1

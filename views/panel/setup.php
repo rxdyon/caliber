@@ -11,10 +11,10 @@ $valid = $mode === 'setup' ? !empty($agent) : !empty($invite);
 </head>
 <body class="auth">
 <?php if (!$valid): ?>
-  <div class="auth__card"><img src="<?= e(asset('logo.svg')) ?>" width="52" height="52" alt=""><h1>Ссылка устарела</h1><p class="muted">Попросите руководителя прислать новую.</p></div>
+  <div class="auth__card"><?= logo(56) ?><h1>Ссылка устарела</h1><p class="muted">Попросите руководителя прислать новую.</p></div>
 <?php else: ?>
 <form class="auth__card" method="post">
-  <img src="<?= e(asset('logo.svg')) ?>" width="52" height="52" alt="">
+  <?= logo(56) ?>
   <h1><?= $mode === 'join' ? 'Добро пожаловать' : 'Вход в панель' ?></h1>
   <p class="muted"><?= $mode === 'join'
       ? 'Вас пригласили в команду: ' . e(Agents::ROLE_LABELS[$invite['role']]) . '.'

@@ -27,6 +27,24 @@ final class Keyboards
         return self::build($contact, [[['human', 'positive'], ['exit', 'secondary']]]);
     }
 
+    /** Consent request: accept button plus links to the consent document and the privacy policy. */
+    public static function consent(array $contact): array
+    {
+        $l = $contact['lang'];
+        $links = \Relay\Domain\Consent::links();
+        return match ($contact['channel']) {
+            'telegram' => ['telegram' => Telegram::inlineKeyboard([
+                [['text' => Texts::get('btn.consent', [], $l), 'callback_data' => 'consent:yes']],
+                [['text' => Texts::get('btn.doc_consent', [], $l), 'url' => $links['consent']], ['text' => Texts::get('btn.doc_privacy', [], $l), 'url' => $links['privacy']]],
+            ])],
+            'vk' => ['vk' => Vk::keyboard([
+                [[Texts::get('btn.consent', [], $l), 'positive', 'consent']],
+                [[Texts::get('btn.doc_consent', [], $l), 'link', $links['consent']], [Texts::get('btn.doc_privacy', [], $l), 'link', $links['privacy']]],
+            ], true)],
+            default => [],
+        };
+    }
+
     public static function cancel(array $contact): array
     {
         return self::build($contact, [[['cancel', 'negative']]]);

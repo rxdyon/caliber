@@ -7,6 +7,7 @@ use Relay\Core\Config;
 use Relay\Core\Router;
 use Relay\Http\Hooks;
 use Relay\Http\Landing;
+use Relay\Http\Legal;
 use Relay\Http\Panel;
 use Relay\Http\WebApi;
 
@@ -18,6 +19,9 @@ $router = new Router();
 
 $router->get('/', [Landing::class, 'home']);
 $router->get('/api/health', [Landing::class, 'health']);
+$router->get('/a/{seed}', [Landing::class, 'avatar']);
+$router->get('/legal', [Legal::class, 'index']);
+$router->get('/legal/{doc}', [Legal::class, 'show']);
 $router->post('/api/chat', [WebApi::class, 'send']);
 $router->get('/api/chat', [WebApi::class, 'poll']);
 
@@ -37,6 +41,7 @@ $router->get('/panel/tickets', [Panel::class, 'tickets']);
 $router->get('/panel/tickets/{id}', [Panel::class, 'ticket']);
 $router->get('/panel/tickets/{id}/poll', [Panel::class, 'ticketPoll']);
 $router->post('/panel/tickets/{id}/{action}', [Panel::class, 'ticketAction']);
+$router->get('/panel/file/{id}/{index}', [Panel::class, 'file']);
 $router->get('/panel/team', [Panel::class, 'team']);
 $router->post('/panel/team/invite', [Panel::class, 'teamInvite']);
 $router->post('/panel/team/profile', [Panel::class, 'profile']);
@@ -44,6 +49,10 @@ $router->post('/panel/team/{id}', [Panel::class, 'teamUpdate']);
 $router->get('/panel/settings', [Panel::class, 'settings']);
 $router->post('/panel/settings', [Panel::class, 'settingsSave']);
 $router->post('/panel/settings/telegram', [Panel::class, 'telegramConnect']);
+$router->post('/panel/settings/vk', [Panel::class, 'vkConnect']);
+$router->post('/panel/settings/ai-test', [Panel::class, 'aiTest']);
+$router->post('/panel/settings/voice-test', [Panel::class, 'voiceTest']);
+$router->get('/panel/macros', [Panel::class, 'macros']);
 $router->post('/panel/macros', [Panel::class, 'macroSave']);
 $router->get('/panel/broadcast', [Panel::class, 'broadcastForm']);
 $router->post('/panel/broadcast', [Panel::class, 'broadcast']);

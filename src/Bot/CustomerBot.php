@@ -4,8 +4,13 @@ declare(strict_types=1);
 namespace Relay\Bot;
 
 use Relay\AI\Assistant;
+use Relay\AI\Voice;
+use Relay\Channels\Telegram;
+use Relay\Channels\Vk;
 use Relay\Core\DB;
+use Relay\Core\Jobs;
 use Relay\Core\RateLimit;
+use Relay\Domain\Consent;
 use Relay\Domain\Contacts;
 use Relay\Domain\Delivery;
 use Relay\Domain\Tickets;
@@ -13,6 +18,9 @@ use Relay\Domain\Tickets;
 /**
  * Customer conversation logic shared by Telegram, VK and the web widget.
  * The channel adapters only translate updates into handle() calls.
+ *
+ * Speed: everything here is a few indexed queries plus at most one API call. Slow work — AI answers,
+ * voice synthesis, transcription, file uploads — is pushed to background jobs.
  */
 final class CustomerBot
 {
@@ -20,14 +28,17 @@ final class CustomerBot
 
     /**
      * @param string|null $command button key (support, ai, bug, ...) or 'start'
-     * @param array|null $attachments [['type' => 'photo', 'file_id' => ...], ...]
+     * @param array|null $attachments see Delivery for the format
      */
     public static function handle(array $contact, string $text, ?string $command = null, ?array $attachments = null): void
     {
         $text = trim($text);
         $command ??= $text !== '' ? Texts::buttonKey($text) : null;
-        if ($command === null && preg_match('~^/start\b~', $text)) {
-            $command = 'start';
+        if ($command === null && preg_match('~^/(start|terms|revoke|tickets|help)\b~', $text, $mm)) {
+            $command = $mm[1] === 'help' ? 'start' : $mm[1];
+        }
+        if ($command === null && in_array(mb_strtolower($text), ['документы', 'согласие', 'политика', 'оферта'], true)) {
+            $command = 'terms';
         }
 
         if (Contacts::isBanned($contact)) {
@@ -45,6 +56,16 @@ final class CustomerBot
             case 'start':
                 Contacts::update((int) $contact['id'], ['awaiting' => null, 'mode' => 'human']);
                 self::say($contact, Texts::get('welcome', ['name' => htmlspecialchars($contact['name'])], $contact['lang']), Keyboards::main($contact));
+                return;
+            case 'terms':
+                self::terms($contact);
+                return;
+            case 'consent':
+                self::accept($contact, 'button');
+                return;
+            case 'revoke':
+                Consent::revoke($contact);
+                self::say($contact, Texts::get('consent.revoked', [], $contact['lang']), Keyboards::main($contact));
                 return;
             case 'support':
             case 'bug':
@@ -71,12 +92,17 @@ final class CustomerBot
                     self::say($contact, Texts::get('ai.on', [], $contact['lang']), Keyboards::ai($contact));
                     return;
                 }
-                break;
+                self::say($contact, Texts::get('ai.unavailable.short', [], $contact['lang']), Keyboards::main($contact));
+                return;
             case 'exit':
                 Contacts::update((int) $contact['id'], ['mode' => 'human']);
                 self::say($contact, Texts::get('ai.off', [], $contact['lang']), Keyboards::main($contact));
                 return;
             case 'human':
+                if (!Consent::has($contact)) {
+                    self::askConsent($contact, '', null);
+                    return;
+                }
                 self::escalate($contact);
                 return;
         }
@@ -84,22 +110,34 @@ final class CustomerBot
         if ($text === '' && !$attachments) {
             return;
         }
-        $body = $text !== '' ? $text : Texts::get('attachment', ['type' => $attachments[0]['type'] ?? 'file'], 'ru');
+
+        // 152-FZ: no ticket and no AI processing before the customer accepts the consent document.
+        if (!Consent::has($contact)) {
+            self::askConsent($contact, $text, $attachments);
+            return;
+        }
+
+        $isVoice = !$text && $attachments && in_array($attachments[0]['type'] ?? '', ['voice', 'video_note'], true);
+        $body = $text !== '' ? $text : Texts::get('attachment', ['type' => Texts::get('att.' . ($attachments[0]['type'] ?? 'file'), [], 'ru')], 'ru');
 
         if ($contact['mode'] === 'ai' && Assistant::enabled() && !self::activeTicket($contact)) {
-            self::answerWithAi($contact, $body);
+            self::typing($contact);
+            Jobs::push('ai_answer', ['contact_id' => (int) $contact['id'], 'text' => $isVoice ? null : $body, 'voice' => $isVoice ? $attachments[0] : null]);
             return;
         }
 
         $ticket = self::activeTicket($contact);
         if ($ticket) {
-            Tickets::addCustomerMessage($ticket, $contact, $body, $contact['channel'], $attachments);
-            return;
+            $ticket = Tickets::addCustomerMessage($ticket, $contact, $body, $contact['channel'], $attachments);
+        } else {
+            $category = $contact['awaiting'] ?: 'question';
+            Contacts::update((int) $contact['id'], ['awaiting' => null]);
+            $ticket = Tickets::create($contact, $category, $body, $contact['channel'], $attachments);
+            self::say($contact, Texts::get('ticket.created', ['id' => $ticket['public_id'], 'hours' => (string) \Relay\Core\Settings::get('support.hours', '')], $contact['lang']), Keyboards::main($contact));
         }
-        $category = $contact['awaiting'] ?: 'question';
-        Contacts::update((int) $contact['id'], ['awaiting' => null]);
-        $ticket = Tickets::create($contact, $category, $body, $contact['channel'], $attachments);
-        self::say($contact, Texts::get('ticket.created', ['id' => $ticket['public_id']], $contact['lang']), Keyboards::main($contact));
+        if ($isVoice) {
+            Jobs::push('transcribe', ['ticket_id' => (int) $ticket['id'], 'media' => $attachments[0]]);
+        }
     }
 
     public static function rate(array $contact, int $ticketId, int $score): void
@@ -110,14 +148,62 @@ final class CustomerBot
         }
     }
 
+    /** The customer accepted the consent document: log it and continue with the held message. */
+    public static function accept(array $contact, string $evidence, ?string $ip = null, ?string $ua = null): array
+    {
+        $contact = Consent::give($contact, $evidence, $ip, $ua);
+        $pendingText = (string) ($contact['pending_text'] ?? '');
+        $pendingAtt = $contact['pending_attachments'] ? json_decode((string) $contact['pending_attachments'], true) : null;
+        Contacts::update((int) $contact['id'], ['pending_text' => null, 'pending_attachments' => null]);
+        $contact['pending_text'] = $contact['pending_attachments'] = null;
+        if ($pendingText === '' && !$pendingAtt) {
+            self::say($contact, Texts::get('consent.thanks', [], $contact['lang']), Keyboards::main($contact));
+            return $contact;
+        }
+        self::handle($contact, $pendingText, null, $pendingAtt);
+        return $contact;
+    }
+
+    private static function askConsent(array $contact, string $text, ?array $attachments): void
+    {
+        if ($text !== '' || $attachments) {
+            Contacts::update((int) $contact['id'], [
+                'pending_text'        => mb_substr($text, 0, 8000) ?: null,
+                'pending_attachments' => $attachments ? json_encode($attachments, JSON_UNESCAPED_UNICODE) : null,
+            ]);
+        }
+        $l = Consent::links();
+        self::say($contact, Texts::get('consent.ask', ['consent' => $l['consent'], 'privacy' => $l['privacy']], $contact['lang']), Keyboards::consent($contact));
+    }
+
+    private static function terms(array $contact): void
+    {
+        $l = Consent::links();
+        $c = Consent::lastFor((int) $contact['id']);
+        $state = Consent::has($contact) && $c
+            ? Texts::get('consent.state.on', ['date' => date('d.m.Y H:i', strtotime($c['created_at']))], $contact['lang'])
+            : Texts::get('consent.state.off', [], $contact['lang']);
+        self::say($contact, Texts::get('terms', $l + ['state' => $state], $contact['lang']), Consent::has($contact) ? Keyboards::main($contact) : Keyboards::consent($contact));
+    }
+
     private static function activeTicket(array $contact): ?array
     {
         return Tickets::activeFor((int) $contact['id']);
     }
 
-    private static function answerWithAi(array $contact, string $question): void
+    /** Background job: AI answer (optionally for a voice question) with an optional voice reply. */
+    public static function aiJob(array $contact, ?string $question, ?array $voice): void
     {
-        DB::insert('ai_turns', ['contact_id' => $contact['id'], 'role' => 'user', 'content' => $question]);
+        $spoken = false;
+        if ($voice !== null) {
+            $question = Background::transcribeMedia($voice);
+            $spoken = true;
+            if ($question === null) {
+                self::say($contact, Texts::get('ai.voice_failed', [], $contact['lang']), Keyboards::ai($contact));
+                return;
+            }
+        }
+        DB::insert('ai_turns', ['contact_id' => $contact['id'], 'role' => 'user', 'content' => (string) $question]);
         $history = array_map(
             static fn($r) => ['role' => $r['role'], 'content' => $r['content']],
             array_reverse(DB::all('SELECT role, content FROM ai_turns WHERE contact_id = ? ORDER BY id DESC LIMIT 12', [$contact['id']]))
@@ -128,8 +214,17 @@ final class CustomerBot
             self::escalate($contact);
             return;
         }
-        DB::insert('ai_turns', ['contact_id' => $contact['id'], 'role' => 'assistant', 'content' => $answer]);
-        self::say($contact, htmlspecialchars($answer, ENT_NOQUOTES), Keyboards::ai($contact));
+        $turn = DB::insert('ai_turns', ['contact_id' => $contact['id'], 'role' => 'assistant', 'content' => $answer]);
+        $html = htmlspecialchars($answer, ENT_NOQUOTES);
+        $buttons = Keyboards::ai($contact);
+        if (Voice::enabled() && $contact['channel'] === 'telegram') {
+            // reply keyboard stays from the previous message; the inline button offers the voice version
+            $buttons = ['telegram' => Telegram::inlineKeyboard([[['text' => Texts::get('btn.listen', [], $contact['lang']), 'callback_data' => 'voice:' . $turn]]])];
+        }
+        self::say($contact, $html, $buttons);
+        if ($spoken && Voice::enabled() && \Relay\Core\Settings::bool('voice.auto', true)) {
+            Voice::sendTo($contact, $answer); // asked by voice → answered by voice too
+        }
     }
 
     /** Hands the AI conversation over to a human: a new ticket with the transcript. */
@@ -169,7 +264,16 @@ final class CustomerBot
         self::say($contact, Texts::get('ticket.list', ['list' => $list], $contact['lang']), Keyboards::main($contact));
     }
 
-    private static function say(array $contact, string $html, array $buttons = []): void
+    private static function typing(array $contact): void
+    {
+        if ($contact['channel'] === 'telegram') {
+            Telegram::call('sendChatAction', ['chat_id' => $contact['external_id'], 'action' => 'typing'], 5);
+        } elseif ($contact['channel'] === 'vk') {
+            Vk::call('messages.setActivity', ['peer_id' => $contact['external_id'], 'type' => 'typing']);
+        }
+    }
+
+    public static function say(array $contact, string $html, array $buttons = []): void
     {
         if ($contact['channel'] === 'web') {
             WebChat::systemNote($contact, $html);

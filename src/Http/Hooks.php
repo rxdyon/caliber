@@ -63,7 +63,7 @@ final class Hooks
         Response::html('ok');
     }
 
-    private static function firstTime(string $key): bool
+    public static function firstTime(string $key): bool
     {
         return DB::q('INSERT IGNORE INTO updates_seen (k) VALUES (?)', [$key])->rowCount() === 1;
     }
