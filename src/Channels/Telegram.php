@@ -61,6 +61,10 @@ final class Telegram
                 $json = $res['json'] ?? null;
             }
         }
+        if (!($json['ok'] ?? false) && isset($orig['message_effect_id']) && stripos((string) ($json['description'] ?? ''), 'effect') !== false) {
+            unset($orig['message_effect_id']); // effects are a nicety, never a reason to lose a message
+            return self::call($method, $orig, $timeout);
+        }
         if (!($json['ok'] ?? false)) {
             if ($method !== 'getUpdates' || ($json['error_code'] ?? 0) !== 409) {
                 Log::error("telegram.$method: " . ($json['description'] ?? ($res['error'] ?: 'HTTP ' . $res['code'])));
@@ -68,6 +72,15 @@ final class Telegram
             $json ??= ['ok' => false, 'description' => $res['error'] ?: 'network error'];
         }
         return self::$last = $json;
+    }
+
+    /** Full-screen message effects (private chats only): 🎉 confetti, ❤️ hearts, 🔥 fire, 👍 like. */
+    public const EFFECTS = ['party' => '5046509860389126442', 'heart' => '5159385139981059251', 'fire' => '5104841245755180586', 'like' => '5107584321108051014'];
+
+    /** ['message_effect_id' => …] for a private chat, or [] when effects are off / it is a group. */
+    public static function effect(string $name, int|string $chatId): array
+    {
+        return isset(self::EFFECTS[$name]) && (int) $chatId > 0 && Settings::bool('telegram.effects', true) ? ['message_effect_id' => self::EFFECTS[$name]] : [];
     }
 
     /** Sends a message; returns the Telegram message_id or null. */

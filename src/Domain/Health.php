@@ -94,7 +94,7 @@ final class Health
                 $down > time() ? 'Пауза до ' . date('H:i', $down) . ' после нескольких ошибок подряд. Проверьте ключ кнопкой «Проверить ИИ».' : ($recentErr && stripos($err, 'location') !== false ? 'Google не работает с российских IP: укажите ретранслятор Gemini или прокси.' : ''));
         }
         if (Settings::bool('voice.enabled')) {
-            $add('ai', 'Голос ' . Settings::get('voice.name', 'Kore'), Voice::enabled() ? 'ok' : 'fail', Voice::enabled() ? 'озвучка по кнопке «Послушать», кэш: ' . count(glob(APP_ROOT . '/storage/voice/*.ogg') ?: []) . ' фраз' : (Gemini::enabled() ? 'нет ffmpeg на сервере' : 'нужен ключ Gemini'));
+            $add('ai', 'Голос ' . Settings::get('voice.name', 'Kore'), Voice::enabled() ? 'ok' : 'fail', Voice::enabled() ? 'движки: ' . implode(' → ', array_map(static fn($e) => Voice::ENGINES[$e], Voice::engines())) . ' · кэш: ' . count(glob(APP_ROOT . '/storage/voice/*.ogg') ?: []) . ' фраз' : (Voice::ffmpeg() ? 'нужен ключ SpeechKit или Gemini' : 'нет ffmpeg на сервере'));
         }
 
         // Legal

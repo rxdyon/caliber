@@ -50,7 +50,7 @@
       const res = await fetch(voiceBtn.dataset.voiceTest, { method: 'POST', headers: { 'X-CSRF-Token': csrf } });
       if (!res.ok) { const data = await res.json().catch(() => ({})); throw new Error(data.error || String(res.status)); }
       player.src = URL.createObjectURL(await res.blob()); player.hidden = false; player.play().catch(() => {});
-      msg.textContent = `готово за ${Math.round(performance.now() - t)} мс`;
+      msg.textContent = `готово за ${Math.round(performance.now() - t)} мс · ${res.headers.get("X-Voice-Engine") || ""}`;
     } catch (e) { msg.textContent = e.message; } finally { voiceBtn.disabled = false; }
   });
 

@@ -28,6 +28,12 @@ $task = static function (string $name, callable $fn): void {
 };
 
 $task('sla', static fn() => Sla::remind());
+$task('status', static fn() => \Relay\Domain\Status::sample());
+if (($h = (int) \Relay\Core\Settings::get('desk.autoclean_hours', '0')) > 0 && Kv::once('autoclean', 3600)) {
+    foreach ([\Relay\Domain\StaffDesk::chatId(), \Relay\Domain\VkDesk::peer()] as $chat) {
+        $chat !== null && Jobs::push('chat_clean', ['chat' => $chat, 'hours' => $h, 'silent' => 1], 1);
+    }
+}
 $task('autoclose', static fn() => Sla::autoClose());
 if (Kv::once('staff_refresh', 600)) {
     $task('staff', static fn() => StaffDesk::refresh());

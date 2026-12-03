@@ -57,10 +57,10 @@ SQL
 return [
     'app' => ['url' => 'https://rxdyon.tech/relay', 'key' => '$APP_KEY'],
     'debug' => false,
-    'timezone' => 'Asia/Vladivostok',
+    'timezone' => 'Europe/Moscow',
     'db' => ['host' => 'localhost', 'port' => 3306, 'name' => 'relay', 'user' => 'relay', 'pass' => '$DB_PASS'],
     'brand' => ['name' => 'Relay', 'partner' => 'Halcyon'],
-    'support' => ['hours' => 'Ежедневно 10:00–22:00 (Владивосток)'],
+    'support' => ['hours' => 'Ежедневно 10:00–22:00 (МСК)'],
     'ai' => [
         'enabled' => $AI_ON,
         'base_url' => '${AI_URL:-https://api.deepseek.com/v1}',
@@ -81,6 +81,7 @@ log "migrations"
 sudo -u www-data $PHP "$APP/bin/migrate.php"
 $PHP "$APP/bin/create-owner.php" /root/relay-owner.txt
 chown -R www-data:www-data "$APP/storage"
+sudo -u www-data $PHP -r 'require "'"$APP"'/src/bootstrap.php"; Relay\Core\Jobs::push("voice_warm", [], 20);' || true
 
 log "daemons"
 cp "$SRC/deploy/relay-poller@.service" /etc/systemd/system/relay-poller@.service

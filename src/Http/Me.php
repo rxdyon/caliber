@@ -36,11 +36,22 @@ final class Me
             }
             $open ??= $tickets[0] ?? null;
         }
+        $new = !$open || !empty($_GET['new']);
+        $owner = $open && !$new && !empty($open['assignee_id']) ? \Relay\Domain\Agents::find((int) $open['assignee_id']) : null;
+        foreach ($tickets as &$t) {
+            $t['last'] = (string) DB::val("SELECT LEFT(body, 90) FROM messages WHERE ticket_id = ? AND is_internal = 0 AND author IN ('contact', 'agent', 'ai') ORDER BY id DESC LIMIT 1", [$t['id']]);
+            $t['unread'] = (int) DB::val("SELECT COUNT(*) FROM messages WHERE ticket_id = ? AND is_internal = 0 AND author IN ('agent', 'ai') AND id > COALESCE((SELECT MAX(id) FROM messages WHERE ticket_id = ? AND author = 'contact'), 0)", [$t['id'], $t['id']]);
+        }
+        unset($t);
         Response::html(View::render('me/page', [
             'brand'    => (string) Settings::get('brand.name', 'Relay'),
+            'hours'    => (string) Settings::get('support.hours', 'Ежедневно 10:00–22:00 (МСК)'),
             'contact'  => $contact,
             'tickets'  => $tickets,
             'open'     => $open,
+            'new'      => $new,
+            'owner'    => $owner,
+            'pick'     => isset($_GET['t']) || !empty($_GET['new']),
             'messages' => $open ? self::thread((int) $open['id']) : [],
             'consent'  => $contact ? Consent::has($contact) : false,
             'legal'    => Consent::links(),
@@ -90,13 +101,17 @@ final class Me
             Response::redirect('me');
             return;
         }
+        $json = ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'fetch';
+        $fail = static function (string $msg) use ($json) {
+            $json ? Response::json(['error' => $msg], 422) : Response::redirect('me', $msg);
+        };
         if ($text === '' || mb_strlen($text) > 4000 || !RateLimit::hit('me-send:' . $contact['id'], 20, 300)) {
-            Response::redirect('me', 'Сообщение пустое или слишком частое');
+            $fail($text === '' ? 'Сообщение пустое' : 'Слишком часто — подождите минуту');
             return;
         }
         if (!Consent::has($contact)) {
             if (empty($_POST['consent'])) {
-                Response::redirect('me', 'Отметьте согласие на обработку персональных данных');
+                $fail('Отметьте согласие на обработку персональных данных');
                 return;
             }
             $contact = Consent::give($contact, 'web cabinet checkbox v' . Consent::version(), Request::ip(), (string) ($_SERVER['HTTP_USER_AGENT'] ?? ''));
@@ -108,14 +123,32 @@ final class Me
                 $ticket = null;
             }
         }
-        $ticket ??= Tickets::activeFor((int) $contact['id']);
+        if (empty($_POST['new'])) {
+            $ticket ??= Tickets::activeFor((int) $contact['id']);
+        }
+        $created = false;
         if ($ticket) {
             Tickets::addCustomerMessage($ticket, $contact, $text, 'web');
         } else {
             $cat = in_array($_POST['category'] ?? '', Tickets::CATEGORIES, true) ? $_POST['category'] : 'question';
             $ticket = Tickets::create($contact, $cat, $text, 'web');
+            $created = true;
+        }
+        if ($json) {
+            $after = max(0, (int) ($_POST['after'] ?? 0));
+            Response::json(['ok' => true, 'ticket' => $ticket['public_id'], 'created' => $created, 'url' => Config::url('me?t=' . $ticket['public_id']), 'messages' => self::thread((int) $ticket['id'], $after)]);
+            return;
         }
         Response::redirect('me?t=' . $ticket['public_id'] . '#end');
+    }
+
+    /** Star rating of a closed request from the cabinet. */
+    public static function rate(): void
+    {
+        $contact = CustomerAuth::current();
+        $t = $contact && self::checkCsrf() ? Tickets::findByPublicId((string) ($_POST['ticket'] ?? '')) : null;
+        $ok = $t && (int) $t['contact_id'] === (int) $contact['id'] && Tickets::rate($t, (int) ($_POST['score'] ?? 0));
+        Response::json(['ok' => (bool) $ok], $ok ? 200 : 422);
     }
 
     /** Live updates for the open thread. */
@@ -128,7 +161,8 @@ final class Me
             'avatar' => $m['author'] === 'agent' && $m['agent_seed'] ? Config::url('a/' . $m['agent_seed'] . '.svg') : null,
             'text'   => $m['body'],
             'via'    => $m['via'],
-            'time'   => date('d.m H:i', strtotime($m['created_at'])),
+            'time'   => date('H:i', strtotime($m['created_at'])),
+            'ts'     => strtotime($m['created_at']),
         ], array_values(array_filter(
             Tickets::messages($ticketId, $after),
             static fn($m) => !$m['is_internal'] && in_array($m['author'], ['contact', 'agent', 'ai'], true)
@@ -143,7 +177,7 @@ final class Me
             Response::json(['messages' => []]);
             return;
         }
-        Response::json(['status' => $t['status'], 'messages' => self::thread((int) $t['id'], max(0, (int) ($_GET['after'] ?? 0)))]);
+        Response::json(['status' => $t['status'], 'rating' => $t['rating'] !== null ? (int) $t['rating'] : null, 'messages' => self::thread((int) $t['id'], max(0, (int) ($_GET['after'] ?? 0)))]);
     }
 
     private static function csrf(): string

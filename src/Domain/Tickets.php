@@ -49,7 +49,17 @@ final class Tickets
             Contacts::update((int) $contact['id'], ['flow_path' => null]);
         }
         Desk::announce($ticket, $contact, $firstMessage, true, $attachments);
+        if (\Relay\AI\Triage::enabled()) {
+            \Relay\Core\Jobs::push('triage', ['ticket_id' => $id], 1);
+        }
         return $ticket;
+    }
+
+    /** Oldest open ticket nobody has taken yet (urgent first). */
+    public static function nextFree(?array $agent = null, string $desk = 'panel'): ?array
+    {
+        [$w, $p] = $agent ? Desk::scopeSql($agent, $desk) : ['1', []];
+        return DB::row("SELECT t.* FROM tickets t JOIN contacts c ON c.id = t.contact_id WHERE t.status = 'open' AND t.assignee_id IS NULL AND $w ORDER BY t.priority DESC, COALESCE(t.last_customer_at, t.created_at) ASC LIMIT 1", $p);
     }
 
     /** A new customer message on an existing ticket. Reopens closed or pending tickets. */
@@ -116,7 +126,11 @@ final class Tickets
         self::insertMessage((int) $ticket['id'], 'system', 'Тикет закрыт' . ($agent ? ' · ' . $agent['name'] : ''), 'system', $agent['id'] ?? null);
         $contact = Contacts::find((int) $ticket['contact_id']);
         if ($notify && $contact) {
-            Delivery::toContact($contact, Texts::get('ticket.closed', ['id' => $ticket['public_id']], $contact['lang']), self::ratingButtons($ticket, $contact));
+            $btn = self::ratingButtons($ticket, $contact);
+            if (isset($btn['telegram'])) {
+                $btn['telegram'] += Telegram::effect('party', $contact['external_id']); // confetti on "solved"
+            }
+            Delivery::toContact($contact, Texts::get('ticket.closed', ['id' => $ticket['public_id']], $contact['lang']), $btn);
         }
         Desk::closed($ticket, $agent);
     }

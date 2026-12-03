@@ -183,7 +183,44 @@ final class Panel
             "SELECT t.*, c.name contact_name, c.channel FROM tickets t JOIN contacts c ON c.id = t.contact_id
              WHERE t.status = 'open' ORDER BY t.priority DESC, t.last_message_at ASC LIMIT 6"
         );
-        self::page('dashboard', ['stats' => Stats::overview(14), 'queue' => $recent], 'Обзор');
+        self::page('dashboard', ['stats' => Stats::overview(14), 'insights' => Stats::insights(28), 'pulse' => Stats::pulse(), 'queue' => $recent], 'Обзор');
+    }
+
+    /** Live dashboard counters and activity feed (polled every 5 s while the tab is visible). */
+    public static function pulse(): void
+    {
+        if (!self::guard()) {
+            return;
+        }
+        header('Cache-Control: no-store');
+        Response::json(Stats::pulse());
+    }
+
+    /** Command palette search: tickets, contacts and macros in one cheap round trip (LIMIT-ed, indexed columns). */
+    public static function search(): void
+    {
+        if (!self::guard()) {
+            return;
+        }
+        $q = trim((string) ($_GET['q'] ?? ''));
+        $out = ['tickets' => [], 'contacts' => [], 'macros' => []];
+        if ($q !== '' && mb_strlen($q) <= 80) {
+            $like = '%' . addcslashes($q, '%_\\') . '%';
+            $pid = ltrim($q, '#');
+            $out['tickets'] = DB::all(
+                "SELECT t.id, t.public_id, t.subject, t.status, t.ai_summary, c.name contact, c.channel FROM tickets t JOIN contacts c ON c.id = t.contact_id
+                 WHERE t.public_id LIKE ? OR t.subject LIKE ? OR c.name LIKE ? ORDER BY t.id DESC LIMIT 6",
+                [addcslashes($pid, '%_\\') . '%', $like, $like]
+            );
+            $out['contacts'] = DB::all(
+                "SELECT c.id, c.name, c.username, c.channel, (SELECT t.id FROM tickets t WHERE t.contact_id = c.id ORDER BY t.id DESC LIMIT 1) last_ticket
+                 FROM contacts c WHERE c.name LIKE ? OR c.username LIKE ? ORDER BY c.id DESC LIMIT 4",
+                [$like, $like]
+            );
+            $out['macros'] = DB::all('SELECT id, title, LEFT(body, 80) body FROM macros WHERE title LIKE ? OR body LIKE ? ORDER BY title LIMIT 4', [$like, $like]);
+        }
+        header('Cache-Control: no-store');
+        Response::json($out);
     }
 
     public static function tickets(): void
@@ -538,12 +575,12 @@ final class Panel
         'telegram.bot_username', 'telegram.staff_chat', 'telegram.mode', 'telegram.api_base',
         'vk.group_id', 'vk.confirmation', 'vk.mode',
         'ai.provider', 'ai.order', 'ai.giga_model', 'ai.giga_scope', 'ai.cf_model', 'ai.or_model', 'ai.gemini_model', 'ai.gemini_base', 'ai.base_url', 'ai.model', 'ai.knowledge',
-        'voice.name', 'voice.style',
-        'sla.minutes', 'sla.autoclose_hours',
+        'voice.name', 'voice.style', 'voice.engine', 'voice.yandex_voice', 'voice.yandex_folder', 'voice.clone_url',
+        'sla.minutes', 'sla.autoclose_hours', 'desk.ephemeral', 'desk.autoclean_hours',
         'legal.operator', 'legal.operator_short', 'legal.status', 'legal.inn', 'legal.email', 'legal.telegram', 'legal.site', 'legal.city',
     ];
-    private const FLAGS = ['ai.enabled' => false, 'voice.enabled' => false, 'voice.auto' => false, 'legal.consent_required' => true, 'ai.stream' => true, 'ai.proxy_all' => false, 'emoji.enabled' => true, 'cards.enabled' => true, 'telegram.private_topics' => false];
-    private const SECRETS = ['telegram.token', 'telegram.proxy', 'vk.token', 'vk.secret', 'ai.key', 'ai.gemini_key', 'ai.gemini_relay_secret', 'ai.proxy', 'ai.giga_key', 'ai.cf_account', 'ai.cf_token', 'ai.or_key'];
+    private const FLAGS = ['ai.enabled' => false, 'voice.enabled' => false, 'voice.auto' => false, 'legal.consent_required' => true, 'ai.stream' => true, 'ai.proxy_all' => false, 'emoji.enabled' => true, 'cards.enabled' => true, 'telegram.private_topics' => false, 'ai.triage' => true, 'telegram.effects' => true, 'cards.animated' => true];
+    private const SECRETS = ['telegram.token', 'telegram.proxy', 'vk.token', 'vk.secret', 'ai.key', 'ai.gemini_key', 'ai.gemini_relay_secret', 'ai.proxy', 'ai.giga_key', 'ai.cf_account', 'ai.cf_token', 'ai.or_key', 'voice.yandex_key', 'metrics.token'];
 
     public static function settings(): void
     {
@@ -597,6 +634,10 @@ final class Panel
             \Relay\Core\Kv::delete('ai.skip.' . $p);
         }
         \Relay\Core\Kv::delete('emoji.off_until');
+        foreach (array_keys(\Relay\AI\Voice::ENGINES) as $e) {
+            \Relay\Core\Kv::delete('voice.down.' . $e);
+        }
+        \Relay\Core\Jobs::push('voice_warm', [], 5);
         $notes = ['Настройки сохранены.'];
         if (trim((string) ($_POST['telegram_token'] ?? '')) !== '' || (string) Settings::get('telegram.mode', 'polling') !== $oldMode) {
             $notes[] = self::connectTelegram();
@@ -665,6 +706,23 @@ final class Panel
     }
 
     /** Sends a tiny prompt through the configured providers and reports which one answered. */
+    /** Global cleanup of both staff chats (Telegram group + VK conversation), in the background. */
+    public static function cleanChats(): void
+    {
+        if (!$agent = self::guard('admin')) {
+            return;
+        }
+        $hours = max(0, (int) ($_POST['hours'] ?? 0));
+        $n = 0;
+        foreach ([StaffDesk::chatId(), \Relay\Domain\VkDesk::peer()] as $chat) {
+            if ($chat !== null) {
+                \Relay\Core\Jobs::push('chat_clean', ['chat' => $chat, 'hours' => $hours, 'agent' => (int) $agent['id']], 1);
+                $n++;
+            }
+        }
+        Response::redirect('panel/settings#desk', $n ? 'Чистка запущена в фоне — отчёт придёт в чаты команды.' : 'Чаты команды не привязаны.');
+    }
+
     public static function aiTest(): void
     {
         if (!self::guard('admin')) {
@@ -700,11 +758,14 @@ final class Panel
         if (!self::guard('admin')) {
             return;
         }
+        $t0 = microtime(true);
         $file = \Relay\AI\Voice::synth('Здравствуйте! Это служба поддержки. Мы уже разбираемся с вашим вопросом.');
         if (!$file) {
-            Response::json(['error' => 'Не удалось синтезировать: нужен ключ Gemini и ffmpeg'], 503);
+            Response::json(['error' => 'Не удалось синтезировать: ' . (\Relay\AI\Voice::$lastError ?? 'нужен ключ SpeechKit или Gemini и ffmpeg')], 503);
             return;
         }
+        header('X-Voice-Engine: ' . (\Relay\AI\Voice::$used ?? 'cache'));
+        header('X-Voice-Ms: ' . (int) round((microtime(true) - $t0) * 1000));
         header('Content-Type: audio/ogg');
         header('Cache-Control: no-store');
         readfile($file);

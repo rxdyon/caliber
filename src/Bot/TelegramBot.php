@@ -11,6 +11,7 @@ use Relay\Core\Config;
 use Relay\Core\DB;
 use Relay\Core\Settings;
 use Relay\Domain\Agents;
+use Relay\Domain\Cleanup;
 use Relay\Domain\Contacts;
 use Relay\Domain\Desk;
 use Relay\Core\Jobs;
@@ -159,22 +160,25 @@ final class TelegramBot
         }
         $internal = str_starts_with($text, '//');
         // Ownership lock: a taken ticket is answered only by its assignee (seniors may step in). Notes are open to all.
-        if (!$internal && !preg_match('~^!$~', $text) && ($owner = Tickets::lockedBy($ticket, $agent))) {
+        if (!$internal && !preg_match('~^!$~', $text) && ($deny = Desk::deny($ticket, $agent, 'tg'))) {
             self::react($m, '🙈');
-            self::replyTo($m, '🔒 ' . Telegram::escape(Tickets::lockText($ticket, $owner)));
+            self::replyTo($m, Telegram::escape($deny), true);
             return;
         }
         // Templates: "!refund" sends the template, "!" lists them.
         if (preg_match('~^!([\wа-яё\-]*)$~u', $text, $mm)) {
             $macro = $mm[1] !== '' ? Macros::byShortcut($mm[1]) : null;
             if (!$macro) {
-                self::replyTo($m, self::macroList($mm[1]));
+                self::replyTo($m, self::macroList($mm[1]), true);
+                Cleanup::track((int) $m['chat']['id'], (int) $m['message_id'], null, Cleanup::NOISE, self::thread($m));
                 return;
             }
             Tickets::replyWithMacro($ticket, $agent, $macro, 'staff_chat');
+            Cleanup::track((int) $m['chat']['id'], (int) $m['message_id'], (int) $ticket['id'], Cleanup::TICKET, self::thread($m));
             self::react($m, '👌');
             return;
         }
+        Cleanup::track((int) $m['chat']['id'], (int) $m['message_id'], (int) $ticket['id'], Cleanup::TICKET, self::thread($m));
         $body = $internal ? ltrim(substr($text, 2)) : $text;
         Tickets::reply($ticket, $agent, $body, 'staff_chat', $internal, $internal ? null : $media);
         if (!$internal) {
@@ -219,15 +223,25 @@ final class TelegramBot
     private static function groupCommand(array $m, array $agent, string $cmd, string $args): void
     {
         $chatId = (int) $m['chat']['id'];
+        if ($chatId === StaffDesk::chatId()) {
+            Cleanup::track($chatId, (int) $m['message_id'], null, Cleanup::NOISE, self::thread($m));
+        }
         switch ($cmd) {
+            case 'clean':
+            case 'cleanall':
+                self::clean($m, $agent, $cmd, $args);
+                return;
+            case 'next':
+                self::next($m, $agent);
+                return;
             case 'help':
-                self::replyTo($m, self::helpText());
+                self::replyTo($m, self::helpText(), true);
                 return;
             case 'version':
-                self::replyTo($m, 'Relay v' . APP_VERSION);
+                self::replyTo($m, 'Relay v' . APP_VERSION, true);
                 return;
             case 'role':
-                self::replyTo($m, '👤 ' . Telegram::escape($agent['name']) . ' · ' . Agents::ROLE_LABELS[$agent['role']]);
+                self::replyTo($m, '👤 ' . Telegram::escape($agent['name']) . ' · ' . Agents::ROLE_LABELS[$agent['role']], true);
                 return;
             case 'stats':
                 $s = Stats::overview(7);
@@ -235,11 +249,11 @@ final class TelegramBot
                     "<b>Сводка за 7 дней</b>\nОткрыто: %d · ждут клиента: %d · без исполнителя: %d\nСегодня новых: %d · закрыто за неделю: %d\nПервый ответ (медиана): %s · оценка: %s",
                     $s['open'], $s['pending'], $s['unassigned'], $s['today'], $s['closed_period'],
                     human_minutes($s['median_first_reply_min']), $s['rating'] ?? '—'
-                ));
+                ), true);
                 return;
             case 'agents':
                 $list = array_map(static fn($a) => ($a['is_active'] ? '•' : '◦') . ' ' . Telegram::escape($a['name']) . ' — ' . Agents::ROLE_LABELS[$a['role']] . " · {$a['replies']} отв.", Agents::all());
-                self::replyTo($m, "<b>Команда</b>\n" . implode("\n", $list));
+                self::replyTo($m, "<b>Команда</b>\n" . implode("\n", $list), true);
                 return;
             case 'close':
                 $ticket = StaffDesk::ticketFor($m) ?? ($args !== '' ? Tickets::findByPublicId(ltrim($args, '#')) : null);
@@ -247,8 +261,8 @@ final class TelegramBot
                     self::replyTo($m, 'Укажите тикет: /close ABC123 или ответьте этой командой в теме тикета.');
                     return;
                 }
-                if ($owner = Tickets::lockedBy($ticket, $agent)) {
-                    self::replyTo($m, '🔒 ' . Telegram::escape(Tickets::lockText($ticket, $owner)));
+                if ($deny = Desk::deny($ticket, $agent, 'tg')) {
+                    self::replyTo($m, Telegram::escape($deny), true);
                     return;
                 }
                 Tickets::close($ticket, $agent);
@@ -372,8 +386,8 @@ final class TelegramBot
                 $answer(self::take($ticket, $agent, 'telegram'), true);
                 return;
             case 'close':
-                if ($owner = Tickets::lockedBy($ticket, $agent)) {
-                    $answer(Tickets::lockText($ticket, $owner), true);
+                if ($deny = Desk::deny($ticket, $agent, 'tg')) {
+                    $answer($deny, true);
                     return;
                 }
                 Tickets::close($ticket, $agent);
@@ -389,6 +403,10 @@ final class TelegramBot
     /** «Взять»: free → yours; yours → nothing; someone else's → refused for operators, taken over by seniors. */
     public static function take(array $ticket, array $agent, string $via): string
     {
+        $desk = $via === 'panel' ? 'panel' : (str_contains($via, 'vk') ? 'vk' : 'tg');
+        if (!Desk::allowed($ticket, $agent, $desk)) {
+            return Desk::foreignText($ticket);
+        }
         $cur = (int) ($ticket['assignee_id'] ?? 0);
         if ($cur === (int) $agent['id']) {
             return 'Тикет уже ваш';
@@ -480,17 +498,105 @@ final class TelegramBot
             . "<code>//текст</code> — внутренняя заметка, клиент её не увидит.\n"
             . "<code>!refund</code> — отправить шаблон, <code>!</code> — список шаблонов.\n"
             . "@бот или «Релей, …» — системный менеджер: очередь, сводка, черновик, какой шаблон подходит.\n"
+            . "/next — взять самый старый свободный тикет\n"
+            . "/clean — убрать служебные сообщения здесь (в теме закрытого тикета — всю тему)\n"
+            . "/clean all — всё по тикету, кроме карточки · /clean 30 — последние 30\n"
+            . "/cleanall [12h|3d] — глобально: закрытые тикеты и весь служебный шум (админ)\n"
             . "/close [ID] — закрыть тикет\n/stats — сводка\n/agents — команда\n/invite [agent|manager] [часы] — пригласить\n"
             . "/warn /mute /kick /ban /unban — модерация (реплаем или ID, время 30m/2h/1d)\n/bind — сделать группу пультом поддержки\n/role · /version";
     }
 
-    private static function replyTo(array $m, string $html): void
+    /** Replies in the same topic. In the staff chat the reply is tracked; $ephemeral ones vanish with the command. */
+    private static function replyTo(array $m, string $html, bool $ephemeral = false): ?int
     {
         $extra = ['reply_parameters' => ['message_id' => $m['message_id'], 'allow_sending_without_reply' => true]];
-        if (!empty($m['message_thread_id']) && !empty($m['is_topic_message'])) {
-            $extra['message_thread_id'] = $m['message_thread_id'];
+        $thread = !empty($m['message_thread_id']) && !empty($m['is_topic_message']) ? (int) $m['message_thread_id'] : null;
+        if ($thread) {
+            $extra['message_thread_id'] = $thread;
         }
-        Telegram::send($m['chat']['id'], $html, $extra);
+        $mid = Telegram::send($m['chat']['id'], $html, $extra);
+        $chat = (int) $m['chat']['id'];
+        if ($mid && $chat === StaffDesk::chatId()) {
+            Cleanup::track($chat, $mid, null, Cleanup::NOISE, $thread);
+            $ephemeral && Cleanup::ephemeral($chat, [$mid, (int) $m['message_id']]);
+        }
+        return $mid;
+    }
+
+    private static function thread(array $m): ?int
+    {
+        return !empty($m['message_thread_id']) && !empty($m['is_topic_message']) ? (int) $m['message_thread_id'] : null;
+    }
+
+    /**
+     * /clean — local cleanup where the command is sent:
+     *   in a closed ticket's topic → the whole topic; elsewhere → service messages here;
+     *   /clean all (in a ticket topic or as a reply to its card) → everything of that ticket except the card;
+     *   /clean 30 → the last 30 desk messages here; reply + /clean in an ordinary group → everything below.
+     * /cleanall [12h|3d] — global: closed tickets (older than…) and all service noise, in the background.
+     */
+    private static function clean(array $m, array $agent, string $cmd, string $args): void
+    {
+        $chat = (int) $m['chat']['id'];
+        $thread = self::thread($m);
+        $self = (int) $m['message_id'];
+        if ($chat !== StaffDesk::chatId()) {
+            self::replyTo($m, 'Чистка работает в группе команды (после /bind).');
+            return;
+        }
+        if ($cmd === 'cleanall') {
+            if (!Auth::can('admin', $agent)) {
+                self::replyTo($m, 'Глобальная чистка — для админов и владельца.', true);
+                return;
+            }
+            $mid = self::replyTo($m, '🧹 Чищу группу в фоне…');
+            Jobs::push('chat_clean', ['chat' => $chat, 'hours' => Cleanup::hours($args), 'agent' => (int) $agent['id'], 'report' => $mid, 'thread' => $thread], 1);
+            Cleanup::ephemeral($chat, [$self]);
+            return;
+        }
+        $ticket = StaffDesk::ticketFor($m);
+        $arg = strtolower(trim($args));
+        $n = 0;
+        if ($arg === 'all') {
+            if (!$ticket || !(Auth::can('manager', $agent) || (int) ($ticket['assignee_id'] ?? 0) === (int) $agent['id'])) {
+                self::replyTo($m, $ticket ? 'Полностью чистить тикет может его исполнитель или менеджер.' : 'Отправьте /clean all в теме тикета или ответом на его карточку.', true);
+                return;
+            }
+            $n = Cleanup::ticket($chat, $ticket, $ticket['status'] === 'closed');
+        } elseif (ctype_digit($arg) && $arg !== '') {
+            if (!Auth::can('manager', $agent)) {
+                self::replyTo($m, '/clean N — для менеджеров и выше.', true);
+                return;
+            }
+            $n = Cleanup::last($chat, $thread, (int) $arg);
+        } elseif (!empty($m['reply_to_message']['message_id']) && !$ticket && !StaffDesk::isForum() && Auth::can('manager', $agent)) {
+            $n = Cleanup::range($chat, (int) $m['reply_to_message']['message_id'], $self);
+        } elseif ($ticket && $thread && $ticket['status'] === 'closed') {
+            $n = Cleanup::ticket($chat, $ticket, true);
+            return; // the topic is gone together with the command
+        } else {
+            $n = Cleanup::noise($chat, $thread);
+        }
+        Cleanup::delete($chat, [$self]);
+        $mid = Telegram::send($chat, '🧹 Удалено: ' . $n, $thread ? ['message_thread_id' => $thread] : []);
+        if ($mid) {
+            Cleanup::track($chat, $mid, null, Cleanup::NOISE, $thread);
+            Cleanup::ephemeral($chat, [$mid]);
+        }
+    }
+
+    /** /next — takes the oldest free ticket and points to it. */
+    private static function next(array $m, array $agent): void
+    {
+        $t = Tickets::nextFree($agent, 'tg');
+        if (!$t) {
+            self::replyTo($m, '✨ Свободных тикетов нет.', true);
+            return;
+        }
+        $msg = self::take($t, $agent, 'staff_chat');
+        $chat = (int) $m['chat']['id'];
+        $where = !empty($t['staff_topic_id']) ? 'https://t.me/c/' . substr((string) $chat, 4) . '/' . (int) $t['staff_topic_id'] : null;
+        self::replyTo($m, '🎯 <b>#' . Telegram::escape($t['public_id']) . '</b> · ' . Telegram::escape($t['ai_summary'] ?: $t['subject']) . "\n" . Telegram::escape($msg) . ($where ? "\n<a href=\"$where\">Открыть тему →</a>" : ''), true);
     }
 
     /** Media of a message; from_chat/message_id let the staff desk copy it as-is (copyMessage keeps quality). */

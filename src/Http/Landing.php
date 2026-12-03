@@ -56,6 +56,36 @@ final class Landing
         echo Avatar::svg($seed, 96);
     }
 
+    /** Public status page: live component state + 30-day uptime bars. */
+    public static function status(): void
+    {
+        header('Cache-Control: public, max-age=30');
+        if (str_ends_with((string) parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH), '.json')) {
+            Response::json(['now' => \Relay\Domain\Status::now(), 'ts' => time()]);
+            return;
+        }
+        Response::html(View::render('landing/status', [
+            'brand'   => (string) Settings::get('brand.name', 'Relay'),
+            'now'     => \Relay\Domain\Status::now(),
+            'history' => \Relay\Domain\Status::history(30),
+            'stats'   => Stats::public(),
+        ]));
+    }
+
+    /** Prometheus metrics; disabled unless settings metrics.token is set, then Bearer or ?token= is required. */
+    public static function metrics(): void
+    {
+        $token = (string) Settings::get('metrics.token', '');
+        $given = (string) ($_GET['token'] ?? preg_replace('/^Bearer\s+/i', '', (string) ($_SERVER['HTTP_AUTHORIZATION'] ?? '')));
+        if ($token === '' || !hash_equals($token, $given)) {
+            Response::error(404);
+            return;
+        }
+        header('Content-Type: text/plain; version=0.0.4; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo \Relay\Domain\Status::metrics();
+    }
+
     public static function health(): void
     {
         $db = false;

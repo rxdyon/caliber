@@ -85,3 +85,11 @@ $pulse
 </svg>
 SVG;
 }
+
+/** Russian plural: plural(5, 'тикет', 'тикета', 'тикетов'). */
+function plural(int $n, string $one, string $few, string $many): string
+{
+    $n = abs($n) % 100;
+    $d = $n % 10;
+    return $n > 10 && $n < 20 ? $many : ($d === 1 ? $one : ($d >= 2 && $d <= 4 ? $few : $many));
+}

@@ -52,11 +52,71 @@ final class Cards
         DB::q("INSERT INTO cards (hash, kind, $field) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE $field = VALUES($field)", [$hash, $kind, $value]);
     }
 
-    /** sendPhoto with the card; returns message_id or null (the caller then falls back to text). */
+    public static function animated(): bool
+    {
+        return Settings::bool('cards.animated', true) && \Relay\AI\Voice::ffmpeg() !== null;
+    }
+
+    private static function animFile(string $hash): string
+    {
+        return Card::dir() . '/' . $hash . '.mp4';
+    }
+
+    /**
+     * Animation for a card if it is ready: ['file_id' => …] or ['bytes' => …]. Otherwise queues the render
+     * in the background and returns null, so this screen goes out as a photo and the next one moves.
+     */
+    private static function anim(string $hash, array $spec, ?array $row): ?array
+    {
+        if (!self::animated()) {
+            return null;
+        }
+        if (!empty($row['tg_anim_id'])) {
+            return ['file_id' => $row['tg_anim_id']];
+        }
+        if (is_file($f = self::animFile($hash))) {
+            return ['bytes' => (string) file_get_contents($f)];
+        }
+        if (\Relay\Core\Kv::get('card.anim.' . $hash) === null) {
+            \Relay\Core\Kv::set('card.anim.' . $hash, (string) time());
+            \Relay\Core\Jobs::push('card_anim', ['spec' => $spec], 1);
+        }
+        return null;
+    }
+
+    /** Background job: renders the looping MP4 for a card. */
+    public static function renderAnim(array $spec): void
+    {
+        $hash = self::hash($spec);
+        if (!is_file($f = self::animFile($hash))) {
+            Card::animate($spec, $f);
+        }
+    }
+
+    private static function animId(array $message): ?string
+    {
+        return isset($message['animation']['file_id']) ? (string) $message['animation']['file_id'] : (isset($message['document']['file_id']) ? (string) $message['document']['file_id'] : null);
+    }
+
+    /** sendPhoto (or sendAnimation once the loop is rendered); returns message_id or null (caller falls back to text). */
     public static function sendTelegram(int|string $chat, array $spec, string $caption, array $extra = []): ?int
     {
         $hash = self::hash($spec);
         $row = self::cached($hash);
+        if ($a = self::anim($hash, $spec, $row)) {
+            $params = ['chat_id' => $chat, 'caption' => Telegram::cut($caption, 1024), 'parse_mode' => 'HTML'] + $extra;
+            if (isset($a['file_id'])) {
+                $res = Telegram::call('sendAnimation', Emoji::apply('sendAnimation', $params + ['animation' => $a['file_id']]));
+                if ($res['ok'] ?? false) {
+                    return (int) $res['result']['message_id'];
+                }
+            } elseif (is_array($res = self::multipart('sendAnimation', $params, 'animation', $a['bytes'], true, 'card.mp4', 'video/mp4')) && isset($res['message_id'])) {
+                if ($id = self::animId($res)) {
+                    self::remember($hash, (string) ($spec['kind'] ?? 'card'), 'tg_anim_id', $id);
+                }
+                return (int) $res['message_id'];
+            }
+        }
         if (!empty($row['tg_file_id'])) {
             $mid = Telegram::sendMedia($chat, ['type' => 'photo', 'file_id' => $row['tg_file_id']], $caption, $extra);
             if ($mid !== null) {
@@ -79,6 +139,23 @@ final class Cards
         $hash = self::hash($spec);
         $row = self::cached($hash);
         $media = ['type' => 'photo', 'caption' => Telegram::cut($caption, 1024), 'parse_mode' => 'HTML'];
+        if ($a = self::anim($hash, $spec, $row)) {
+            $am = ['type' => 'animation'] + $media;
+            if (isset($a['file_id'])) {
+                $res = Telegram::call('editMessageMedia', ['chat_id' => $chat, 'message_id' => $messageId, 'media' => $am + ['media' => $a['file_id']], 'reply_markup' => $markup]);
+                if (($res['ok'] ?? false) || str_contains((string) ($res['description'] ?? ''), 'not modified')) {
+                    return true;
+                }
+            } else {
+                $res = self::multipart('editMessageMedia', ['chat_id' => $chat, 'message_id' => $messageId, 'media' => $am + ['media' => 'attach://card'], 'reply_markup' => $markup], 'card', $a['bytes'], true, 'card.mp4', 'video/mp4');
+                if (is_array($res)) {
+                    if ($id = self::animId($res)) {
+                        self::remember($hash, (string) ($spec['kind'] ?? 'card'), 'tg_anim_id', $id);
+                    }
+                    return true;
+                }
+            }
+        }
         if (!empty($row['tg_file_id'])) {
             $res = Telegram::call('editMessageMedia', ['chat_id' => $chat, 'message_id' => $messageId, 'media' => $media + ['media' => $row['tg_file_id']], 'reply_markup' => $markup]);
             if ($res['ok'] ?? false) {
@@ -117,10 +194,10 @@ final class Cards
     }
 
     /** Multipart Bot API call with the card bytes attached under $field. */
-    private static function multipart(string $method, array $params, string $field, string $bytes, bool $retry = true): ?array
+    private static function multipart(string $method, array $params, string $field, string $bytes, bool $retry = true, string $name = 'card.jpg', string $mime = 'image/jpeg'): ?array
     {
         $token = (string) Settings::get('telegram.token', '');
-        $fields = [$field => ['bytes' => $bytes, 'name' => 'card.jpg', 'mime' => 'image/jpeg']];
+        $fields = [$field => ['bytes' => $bytes, 'name' => $name, 'mime' => $mime]];
         foreach (Emoji::apply($method, $params) as $k => $v) {
             $fields[$k] = is_array($v) ? json_encode($v, JSON_UNESCAPED_UNICODE) : (string) $v;
         }
@@ -134,7 +211,7 @@ final class Cards
             }
             Log::error("cards.$method: $err");
             if ($retry && Emoji::failed($err, $params['chat_id'] ?? null)) {
-                return self::multipart($method, $params, $field, $bytes, false);
+                return self::multipart($method, $params, $field, $bytes, false, $name, $mime);
             }
             return null;
         }

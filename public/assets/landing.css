@@ -309,3 +309,7 @@ a:hover .logo, .nav__brand:hover .logo { transform: rotate(-6deg) scale(1.04); t
   .js .reveal, .reveal, [data-rise], .kinetic .ch { opacity: 1; transform: none; filter: none; }
   .grain { display: none; }
 }
+.nav__status { display: inline-flex; align-items: center; gap: 7px; }
+.nav__status .live-dot { width: 7px; height: 7px; border-radius: 50%; background: #42E3B4; box-shadow: 0 0 0 0 rgba(66,227,180,.6); animation: statusPing 2.4s ease-out infinite; }
+@keyframes statusPing { 70% { box-shadow: 0 0 0 7px rgba(66,227,180,0); } 100% { box-shadow: 0 0 0 0 rgba(66,227,180,0); } }
+@media (prefers-reduced-motion: reduce) { .nav__status .live-dot { animation: none; } }

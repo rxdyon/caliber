@@ -314,5 +314,37 @@ TelegramBot::handle(['update_id' => 950, 'callback_query' => ['id' => 'q9', 'fro
 $got = \Relay\Domain\CustomerAuth::poll($login['poll']);
 check('…then gets the session once', $got === (int) $mc['id'] && \Relay\Domain\CustomerAuth::poll($login['poll']) === 'expired');
 
+echo "Engine 2.2: triage, cleanup, VK focus, status\n";
+$h = \Relay\AI\Triage::heuristic('Верните деньги!!! Списали дважды');
+check('triage fallback: angry + urgent', $h['mood'] === -2 && $h['urgent'] === true);
+$any = DB::row("SELECT * FROM tickets ORDER BY id LIMIT 1");
+DB::q('UPDATE tickets SET ai_summary = NULL WHERE id = ?', [$any['id']]);
+$r = \Relay\AI\Triage::run((int) $any['id']);
+check('triage stores summary and mood', $r && Tickets::find((int) $any['id'])['ai_summary'] !== null);
+Http::$sent = [];
+$tg(['from' => ['id' => 42, 'first_name' => 'Anna', 'is_bot' => false], 'chat' => ['id' => -100500, 'type' => 'supergroup', 'is_forum' => true], 'text' => '/stats']);
+check('service replies in the staff chat are tracked and vanish', (bool) sentTo('deleteMessages'));
+$ct = DB::row("SELECT * FROM tickets WHERE staff_topic_id IS NOT NULL ORDER BY id LIMIT 1");
+DB::q("UPDATE tickets SET status = 'closed', closed_at = NOW() - INTERVAL 2 HOUR WHERE id = ?", [$ct['id']]);
+Http::$sent = [];
+$tg(['from' => ['id' => 42, 'first_name' => 'Anna', 'is_bot' => false], 'chat' => ['id' => -100500, 'type' => 'supergroup', 'is_forum' => true], 'text' => '/cleanall 1h']);
+check('/cleanall deletes topics of closed tickets', (bool) sentTo('deleteForumTopic') && Tickets::find((int) $ct['id'])['staff_topic_id'] === null);
+$vo = DB::row("SELECT t.* FROM tickets t JOIN contacts c ON c.id = t.contact_id WHERE c.channel = 'vk' ORDER BY t.id DESC LIMIT 1");
+DB::q("UPDATE tickets SET status = 'open' WHERE id = ?", [$vo['id']]);
+Http::$sent = [];
+VkBot::handle(['type' => 'message_new', 'object' => ['message' => ['from_id' => 501, 'peer_id' => 2000000001, 'text' => '/t ' . $vo['public_id'], 'conversation_message_id' => 950]]]);
+VkBot::handle(['type' => 'message_new', 'object' => ['message' => ['from_id' => 501, 'peer_id' => 2000000001, 'text' => 'Текст без реплая', 'conversation_message_id' => 951]]]);
+check('VK focus mode: plain text goes to the ticket', (bool) array_filter(sentTo('messages.send'), static fn($r) => str_contains((string) $r['body'], 'peer_id=9&') && str_contains(urldecode((string) $r['body']), 'Текст без реплая')));
+$tgT = DB::row("SELECT t.* FROM tickets t JOIN contacts c ON c.id = t.contact_id WHERE c.channel = 'telegram' ORDER BY t.id LIMIT 1");
+$op = ['id' => 0, 'role' => 'admin'];
+check('cross-desk: VK desk cannot answer a Telegram ticket, owner can', $tgT && !\Relay\Domain\Desk::allowed($tgT, $op, 'vk') && \Relay\Domain\Desk::allowed($tgT, $op, 'tg') && \Relay\Domain\Desk::allowed($tgT, ['id' => 0, 'role' => 'owner'], 'vk'));
+check('cross-desk: VK ticket only from VK desk, panel always', !\Relay\Domain\Desk::allowed($vo, $op, 'tg') && \Relay\Domain\Desk::allowed($vo, $op, 'panel'));
+$wc = DB::row("SELECT id FROM contacts WHERE channel = 'web' LIMIT 1");
+check('cross-desk: website tickets are open to both desks', !$wc || (\Relay\Domain\Desk::allowed(['contact_id' => $wc['id']], $op, 'tg') && \Relay\Domain\Desk::allowed(['contact_id' => $wc['id']], $op, 'vk')));
+check('status page: every component reported', count(\Relay\Domain\Status::now()) === count(\Relay\Domain\Status::COMPONENTS));
+check('metrics: Prometheus text', str_contains(\Relay\Domain\Status::metrics(), 'relay_tickets{status='));
+$ins = \Relay\Domain\Stats::insights(28);
+check('insights: heatmap 7×24', count($ins['heat']) === 7 && count($ins['heat'][0]) === 24);
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

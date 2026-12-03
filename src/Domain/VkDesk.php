@@ -54,7 +54,35 @@ final class VkDesk
             $res = Vk::call('messages.send', $params);
         }
         $cmid = $res['response'][0]['conversation_message_id'] ?? null;
+        $cmid && Cleanup::track($peer, (int) $cmid);
         return $cmid ? (int) $cmid : null;
+    }
+
+    // ── focus mode: VK has no topics and replies are clumsy, so an agent can "enter" a ticket ──
+
+    private const FOCUS_TTL = 1800;
+
+    public static function focus(array $agent): ?array
+    {
+        $v = (string) \Relay\Core\Kv::get('vk.focus.' . $agent['id'], '');
+        if (!preg_match('/^(\d+):(\d+)$/', $v, $m) || (int) $m[2] < time()) {
+            return null;
+        }
+        $t = Tickets::find((int) $m[1]);
+        return $t && $t['status'] !== 'closed' ? $t : null;
+    }
+
+    public static function setFocus(array $agent, ?array $ticket): void
+    {
+        $ticket
+            ? \Relay\Core\Kv::set('vk.focus.' . $agent['id'], $ticket['id'] . ':' . (time() + self::FOCUS_TTL))
+            : \Relay\Core\Kv::delete('vk.focus.' . $agent['id']);
+    }
+
+    private static function focusText(array $ticket): string
+    {
+        return "🎯 Вы в тикете #{$ticket['public_id']}" . (!empty($ticket['ai_summary']) ? ' · ' . $ticket['ai_summary'] : '')
+            . "\nПишите обычным сообщением — оно уйдёт клиенту. // — заметка, ! — шаблоны.\n/t — выйти, /t ID — другой тикет. Режим сам выключится через 30 мин тишины.";
     }
 
     public static function link(int $cmid, int $ticketId): void
@@ -104,7 +132,9 @@ final class VkDesk
         if (!$closed) {
             $row[] = $cb('✅ Закрыть', 'close', 'negative');
         }
-        return ['inline' => true, 'buttons' => [$row, [['action' => ['type' => 'open_link', 'label' => '↗ Открыть в панели', 'link' => Config::url('panel/tickets/' . $id)]]]]];
+        $row2 = $closed ? [] : [$cb('🎯 Вести здесь', 'focus', 'primary')];
+        $row2[] = ['action' => ['type' => 'open_link', 'label' => '↗ В панели', 'link' => Config::url('panel/tickets/' . $id)]];
+        return ['inline' => true, 'buttons' => [$row, $row2]];
     }
 
     public static function announce(array $ticket, array $contact, string $text, bool $isNew, ?array $attachments = null): void
@@ -233,8 +263,9 @@ final class VkDesk
             }
             return;
         }
-        if (preg_match('~^/(help|stats|tickets)\b~i', $text, $mm)) {
-            self::command($peer, $cmid, strtolower($mm[1]), $agent);
+        if (preg_match('~^/(help|stats|tickets|clean|cleanall|next|t|focus)\b\s*(.*)$~isu', $text, $mm)) {
+            Cleanup::track($peer, $cmid);
+            self::command($peer, $cmid, strtolower($mm[1]), $agent, trim($mm[2]), $msg);
             return;
         }
         $ticket = self::ticketFor($msg);
@@ -242,20 +273,25 @@ final class VkDesk
             $ticket = Tickets::findByPublicId($mm[1]);
             $text = trim($mm[2]);
         }
+        if (!$ticket && ($ticket = self::focus($agent))) {
+            self::setFocus($agent, $ticket); // every message extends the focus
+        }
         $media = self::media($msg);
         if (!$ticket || ($text === '' && !$media)) {
             return;
         }
         $internal = str_starts_with($text, '//');
-        if (!$internal && $text !== '!' && ($owner = Tickets::lockedBy($ticket, $agent))) {
-            self::reply($peer, $cmid, Tickets::lockText($ticket, $owner));
+        if (!$internal && $text !== '!' && ($deny = Desk::deny($ticket, $agent, 'vk'))) {
+            self::reply($peer, $cmid, $deny, true);
             return;
         }
+        Cleanup::track($peer, $cmid, (int) $ticket['id'], Cleanup::TICKET);
         if (preg_match('~^!([\wа-яё\-]*)$~u', $text, $mm)) {
             $macro = $mm[1] !== '' ? Macros::byShortcut($mm[1]) : null;
             if (!$macro) {
                 $list = array_map(static fn($x) => '!' . $x['shortcut'] . ' — ' . $x['title'], array_filter(array_merge(...array_values(Macros::grouped() ?: [[]])), static fn($x) => !empty($x['shortcut'])));
-                self::reply($peer, $cmid, $list ? "Шаблоны:\n" . implode("\n", array_slice($list, 0, 40)) : 'Шаблонов пока нет: Панель → Шаблоны.');
+                self::reply($peer, $cmid, $list ? "Шаблоны:\n" . implode("\n", array_slice($list, 0, 40)) : 'Шаблонов пока нет: Панель → Шаблоны.', true);
+                DB::q('UPDATE chat_trail SET kind = 0 WHERE chat_id = ? AND message_id = ?', [$peer, $cmid]);
                 return;
             }
             Tickets::replyWithMacro($ticket, $agent, $macro, 'staff_vk');
@@ -272,7 +308,7 @@ final class VkDesk
     /** message_event from a callback button in the staff conversation. Returns the snackbar text. */
     public static function button(array $obj, string $cmd): string
     {
-        if (!preg_match('/^(take|close|draft):(\d+)$/', $cmd, $mm)) {
+        if (!preg_match('/^(take|close|draft|focus):(\d+)$/', $cmd, $mm)) {
             return '';
         }
         $agent = Agents::byVk((int) ($obj['user_id'] ?? 0));
@@ -284,14 +320,26 @@ final class VkDesk
             case 'take':
                 return \Relay\Bot\TelegramBot::take($ticket, $agent, 'staff_vk');
             case 'close':
-                if ($owner = Tickets::lockedBy($ticket, $agent)) {
-                    return Tickets::lockText($ticket, $owner);
+                if ($deny = Desk::deny($ticket, $agent, 'vk')) {
+                    return $deny;
                 }
                 Tickets::close($ticket, $agent);
                 return 'Закрыт';
             case 'draft':
                 Jobs::push('draft', ['ticket_id' => (int) $ticket['id'], 'desk' => 'vk']);
                 return 'Пишу черновик…';
+            case 'focus':
+                if ($deny = Desk::deny($ticket, $agent, 'vk')) {
+                    return $deny;
+                }
+                if (empty($ticket['assignee_id'])) {
+                    \Relay\Bot\TelegramBot::take($ticket, $agent, 'staff_vk');
+                    $ticket = Tickets::find((int) $ticket['id']);
+                }
+                self::setFocus($agent, $ticket);
+                $mid = self::send(Agents::publicName($agent) . ' · ' . self::focusText($ticket));
+                $mid && Cleanup::ephemeral((int) self::peer(), [$mid]);
+                return '🎯 Пишите в беседу — ответ уйдёт в #' . $ticket['public_id'];
         }
         return '';
     }
@@ -320,24 +368,103 @@ final class VkDesk
             . ($admin ? '' : "\n⚠️ Сделайте бота администратором беседы, иначе он не видит ответы."));
     }
 
-    private static function command(int $peer, int $cmid, string $cmd, array $agent): void
+    private static function command(int $peer, int $cmid, string $cmd, array $agent, string $args = '', array $msg = []): void
     {
-        if ($cmd === 'help') {
-            self::reply($peer, $cmid, "Пульт поддержки VK\n• ответ на карточку или сообщение тикета → уходит клиенту\n• #ID текст — ответ по номеру\n• //текст — заметка, клиент не видит\n• !шаблон — отправить шаблон, ! — список\n• кнопки: Взять / Черновик / Закрыть\nВзятый тикет ведёт только его сотрудник; старшие могут перехватить.\n/stats — сводка, /tickets — открытые");
-            return;
+        switch ($cmd) {
+            case 'help':
+                self::reply($peer, $cmid, "Пульт поддержки VK\n"
+                    . "🎯 Самый удобный способ: кнопка «Вести здесь» на карточке или /t ID — дальше пишите просто текстом, всё уходит клиенту. /t — выйти.\n"
+                    . "• ответ на карточку или сообщение тикета → тоже уходит клиенту\n• #ID текст — ответ по номеру\n• //текст — заметка, клиент не видит\n• !шаблон — отправить шаблон, ! — список\n"
+                    . "/next — взять самый старый свободный тикет\n/tickets — открытые с кнопками\n/stats — сводка\n"
+                    . "/clean — убрать служебные сообщения · ответом на тикет: /clean all — всё по тикету · /clean 30 — последние 30\n/cleanall [12h|3d] — закрытые тикеты и весь шум (админ)\n"
+                    . "Служебные ответы бота исчезают сами через пару минут. ВК даёт удалять сообщения только за последние 24 часа.", true);
+                return;
+            case 'stats':
+                $s = Stats::overview(7);
+                self::reply($peer, $cmid, sprintf("Сводка за 7 дней\nОткрыто: %d · ждут клиента: %d · без исполнителя: %d\nСегодня новых: %d · закрыто: %d · оценка: %s", $s['open'], $s['pending'], $s['unassigned'], $s['today'], $s['closed_period'], $s['rating'] ?? '—'), true);
+                return;
+            case 't':
+            case 'focus':
+                if ($args === '') {
+                    self::setFocus($agent, null);
+                    self::reply($peer, $cmid, 'Режим тикета выключен. Отвечайте на карточки или /t ID.', true);
+                    return;
+                }
+                $t = Tickets::findByPublicId(strtoupper(ltrim($args, '#')));
+                if (!$t || $t['status'] === 'closed') {
+                    self::reply($peer, $cmid, 'Открытый тикет #' . ltrim($args, '#') . ' не найден.', true);
+                    return;
+                }
+                if ($deny = Desk::deny($t, $agent, 'vk')) {
+                    self::reply($peer, $cmid, $deny, true);
+                    return;
+                }
+                empty($t['assignee_id']) && \Relay\Bot\TelegramBot::take($t, $agent, 'staff_vk');
+                self::setFocus($agent, $t);
+                self::reply($peer, $cmid, self::focusText($t), true);
+                return;
+            case 'next':
+                $t = Tickets::nextFree($agent, 'vk');
+                if (!$t) {
+                    self::reply($peer, $cmid, '✨ Свободных тикетов нет.', true);
+                    return;
+                }
+                \Relay\Bot\TelegramBot::take($t, $agent, 'staff_vk');
+                self::setFocus($agent, $t = Tickets::find((int) $t['id']));
+                $first = (string) DB::val("SELECT body FROM messages WHERE ticket_id = ? AND author = 'contact' ORDER BY id DESC LIMIT 1", [$t['id']]);
+                self::send(self::focusText($t) . "\n\nПоследнее от клиента:\n" . mb_substr($first, 0, 600), null, $t['vk_staff_cmid'] ? (int) $t['vk_staff_cmid'] : $cmid);
+                return;
+            case 'clean':
+            case 'cleanall':
+                self::clean($peer, $cmid, $cmd, $agent, $args, $msg);
+                return;
         }
-        if ($cmd === 'stats') {
-            $s = Stats::overview(7);
-            self::reply($peer, $cmid, sprintf("Сводка за 7 дней\nОткрыто: %d · ждут клиента: %d · без исполнителя: %d\nСегодня новых: %d · закрыто: %d · оценка: %s", $s['open'], $s['pending'], $s['unassigned'], $s['today'], $s['closed_period'], $s['rating'] ?? '—'));
-            return;
-        }
-        $rows = DB::all("SELECT t.public_id, t.subject, a.name AS who FROM tickets t LEFT JOIN agents a ON a.id = t.assignee_id WHERE t.status = 'open' ORDER BY t.id DESC LIMIT 15");
-        self::reply($peer, $cmid, $rows ? "Открытые:\n" . implode("\n", array_map(static fn($r) => '#' . $r['public_id'] . ' · ' . mb_substr($r['subject'], 0, 50) . ($r['who'] ? ' → ' . $r['who'] : ' · свободен'), $rows)) : 'Открытых тикетов нет');
+        [$w, $p] = Desk::scopeSql($agent, 'vk');
+        $rows = DB::all("SELECT t.id, t.public_id, t.subject, t.ai_summary, t.assignee_id, a.name AS who FROM tickets t JOIN contacts c ON c.id = t.contact_id LEFT JOIN agents a ON a.id = t.assignee_id WHERE t.status = 'open' AND $w ORDER BY t.assignee_id IS NOT NULL, t.priority DESC, t.id LIMIT 15", $p);
+        $free = array_slice(array_values(array_filter($rows, static fn($r) => !$r['assignee_id'])), 0, 5);
+        $kb = $free ? ['inline' => true, 'buttons' => array_map(static fn($r) => [['action' => ['type' => 'callback', 'label' => mb_substr('🎯 #' . $r['public_id'] . ' ' . ($r['ai_summary'] ?: $r['subject']), 0, 40), 'payload' => json_encode(['d' => 'focus:' . $r['id']])], 'color' => 'secondary']], $free)] : null;
+        $mid = self::send($rows ? "Открытые:\n" . implode("\n", array_map(static fn($r) => '#' . $r['public_id'] . ' · ' . mb_substr($r['ai_summary'] ?: $r['subject'], 0, 60) . ($r['who'] ? ' → ' . $r['who'] : ' · свободен'), $rows)) . ($free ? "\n\nНажмите тикет, чтобы взять и вести его здесь:" : '') : 'Открытых тикетов нет', $kb, $cmid ?: null);
+        $mid && Cleanup::ephemeral($peer, [$mid, $cmid]);
     }
 
-    private static function reply(int $peer, int $cmid, string $text): void
+    private static function clean(int $peer, int $cmid, string $cmd, array $agent, string $args, array $msg): void
     {
-        self::send($text, null, $cmid ?: null);
+        if ($cmd === 'cleanall') {
+            if (!Auth::can('admin', $agent)) {
+                self::reply($peer, $cmid, 'Глобальная чистка — для админов и владельца.', true);
+                return;
+            }
+            $mid = self::send('🧹 Чищу беседу в фоне…');
+            Jobs::push('chat_clean', ['chat' => $peer, 'hours' => Cleanup::hours($args), 'agent' => (int) $agent['id'], 'report' => $mid], 1);
+            Cleanup::ephemeral($peer, [$cmid]);
+            return;
+        }
+        $ticket = self::ticketFor($msg);
+        $arg = strtolower($args);
+        if ($arg === 'all') {
+            if (!$ticket || !(Auth::can('manager', $agent) || (int) ($ticket['assignee_id'] ?? 0) === (int) $agent['id'])) {
+                self::reply($peer, $cmid, $ticket ? 'Полностью чистить тикет может его исполнитель или менеджер.' : 'Отправьте /clean all ответом на карточку тикета.', true);
+                return;
+            }
+            $n = Cleanup::ticket($peer, $ticket);
+        } elseif ($arg !== '' && ctype_digit($arg)) {
+            if (!Auth::can('manager', $agent)) {
+                self::reply($peer, $cmid, '/clean N — для менеджеров и выше.', true);
+                return;
+            }
+            $n = Cleanup::last($peer, null, (int) $arg);
+        } else {
+            $n = Cleanup::noise($peer, null);
+        }
+        Cleanup::delete($peer, [$cmid]);
+        $mid = self::send('🧹 Удалено: ' . $n . ($n === 0 ? ' (ВК удаляет только сообщения моложе 24 часов)' : ''));
+        $mid && Cleanup::ephemeral($peer, [$mid]);
+    }
+
+    private static function reply(int $peer, int $cmid, string $text, bool $ephemeral = false): void
+    {
+        $mid = self::send($text, null, $cmid ?: null);
+        $ephemeral && $mid && Cleanup::ephemeral($peer, [$mid, $cmid]);
     }
 
     private static function ok(int $peer, int $cmid): void

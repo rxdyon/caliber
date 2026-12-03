@@ -122,6 +122,9 @@ final class Flow
         if ($data['kind'] === 'link' && $data['target'] !== null && !preg_match('~^https?://~i', $data['target'])) {
             $data['target'] = null;
         }
+        if ($data['kind'] === 'answer' && $data['body']) {
+            \Relay\Core\Jobs::push('voice_warm', [], 2);
+        }
         if ($id) {
             $sets = implode(', ', array_map(static fn($k) => "$k = ?", array_keys($data)));
             DB::q("UPDATE flow_nodes SET $sets WHERE id = ?", [...array_values($data), $id]);

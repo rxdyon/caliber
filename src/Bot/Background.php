@@ -35,6 +35,55 @@ final class Background
             }
         });
 
+        Jobs::on('chat_delete', static fn(array $p) => \Relay\Domain\Cleanup::delete((int) $p['chat'], (array) $p['ids']));
+        Jobs::on('chat_clean', static function (array $p) {
+            $chat = (int) $p['chat'];
+            $res = \Relay\Domain\Cleanup::global($chat, (int) ($p['hours'] ?? 0), $p['agent'] ?? null);
+            if (!empty($p['silent'])) {
+                return;
+            }
+            $text = \Relay\Domain\Cleanup::report($res);
+            if (\Relay\Domain\Cleanup::isVk($chat)) {
+                $mid = \Relay\Domain\VkDesk::send($text);
+            } else {
+                $mid = \Relay\Channels\Telegram::send($chat, $text, !empty($p['thread']) && \Relay\Domain\StaffDesk::isForum() ? ['message_thread_id' => (int) $p['thread']] : []);
+                $mid ??= \Relay\Channels\Telegram::send($chat, $text);
+            }
+            !empty($p['report']) && \Relay\Domain\Cleanup::delete($chat, [(int) $p['report']]);
+            if ($mid) {
+                \Relay\Domain\Cleanup::track($chat, $mid);
+                \Relay\Domain\Cleanup::ephemeral($chat, [$mid]);
+            }
+        });
+
+        Jobs::on('triage', static fn(array $p) => \Relay\AI\Triage::run((int) $p['ticket_id']));
+
+        Jobs::on('card_anim', static function (array $p): void {
+            \Relay\Render\Cards::renderAnim((array) $p['spec']);
+        });
+
+        Jobs::on('voice_text', static function (array $p): void {
+            $contact = Contacts::find((int) $p['contact_id']);
+            if ($contact && trim((string) $p['text']) !== '' && !Voice::sendTo($contact, (string) $p['text'])) {
+                CustomerBot::say($contact, Texts::get('voice.failed', [], $contact['lang']));
+            }
+        });
+
+        // Synthesises ready answers ahead of time so "Послушать" is instant. Runs in idle time, one phrase per job.
+        Jobs::on('voice_warm', static function (array $p): void {
+            if (!Voice::enabled()) {
+                return;
+            }
+            $texts = [];
+            foreach (\Relay\Core\DB::all("SELECT body, body_en FROM flow_nodes WHERE is_active = 1 AND kind = 'answer'") as $r) {
+                $texts[] = (string) $r['body'];
+                $r['body_en'] && $texts[] = (string) $r['body_en'];
+            }
+            foreach (array_filter($texts) as $t) {
+                Voice::synth($t);
+            }
+        });
+
         Jobs::on('transcribe', static function (array $p): void {
             $ticket = Tickets::find((int) $p['ticket_id']);
             $text = $ticket ? self::transcribeMedia($p['media']) : null;
@@ -79,7 +128,7 @@ final class Background
             $kb = Keyboards::main($contact);
             $sent = false;
             if ($contact['channel'] === 'telegram') {
-                $sent = \Relay\Render\Cards::sendTelegram($contact['external_id'], $spec, (string) $p['html'], $kb['telegram'] ?? []) !== null;
+                $sent = \Relay\Render\Cards::sendTelegram($contact['external_id'], $spec, (string) $p['html'], ($kb['telegram'] ?? []) + Telegram::effect('like', $contact['external_id'])) !== null;
             } elseif ($contact['channel'] === 'vk') {
                 $att = \Relay\Render\Cards::vkAttachment((int) $contact['external_id'], $spec);
                 $sent = $att !== null && Vk::send((int) $contact['external_id'], (string) $p['html'], $kb['vk'] ?? null, $att) !== null;

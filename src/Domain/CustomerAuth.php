@@ -83,7 +83,7 @@ final class CustomerAuth
             [$ok ? 'confirmed' : 'denied', $token, $contact['id']]
         )->rowCount();
         $text = Texts::get($n ? ($ok ? 'login.ok' : 'login.denied') : 'login.expired', [], $contact['lang']);
-        CustomerBot::say($contact, $text);
+        CustomerBot::say($contact, $text, $n && $ok && $contact['channel'] === 'telegram' ? ['telegram' => \Relay\Channels\Telegram::effect('fire', $contact['external_id'])] : []);
         return strip_tags($text);
     }
 

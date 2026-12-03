@@ -41,6 +41,11 @@ final class Screens
             self::show($contact, null, $edit);
             return '';
         }
+        if (preg_match('/^f:v:(\d+)$/', $data, $m)) {
+            // usually pre-warmed, so the voice note goes out in one API call
+            \Relay\Core\Jobs::push('voice_text', ['contact_id' => (int) $contact['id'], 'text' => Flow::body(Flow::find((int) $m[1]) ?? [], $lang)]);
+            return '🔊';
+        }
         if (preg_match('/^f:ok:(\d+)$/', $data, $m)) {
             Flow::hit((int) $m[1], 'helped');
             $node = Flow::find((int) $m[1]);
@@ -146,6 +151,9 @@ final class Screens
             }
         } else {
             $rows[] = [['👍 ' . Texts::get('btn.helped', [], $lang), 'f:ok:' . $node['id'], 'positive'], ['💬 ' . Texts::get('btn.human', [], $lang), 'f:esc:' . $node['id'], 'primary']];
+            if (\Relay\AI\Voice::enabled() && Flow::body($node, $lang) !== '') {
+                $rows[] = [[Texts::get('btn.listen', [], $lang), 'f:v:' . $node['id'], 'secondary']];
+            }
         }
         if ($node['parent_id']) {
             $nav = [['‹ ' . Texts::get('btn.back', [], $lang), 'f:' . $node['parent_id'], 'secondary']];

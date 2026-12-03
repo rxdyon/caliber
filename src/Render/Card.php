@@ -17,7 +17,7 @@ final class Card
 {
     public const W = 1280;
     public const H = 640;
-    public const VERSION = 'c3';
+    public const VERSION = 'c4';
 
     /** [main, second, deep] */
     public const TONES = [
@@ -35,6 +35,51 @@ final class Card
      */
     public static function render(array $c): string
     {
+        [$im, $hero] = self::compose($c);
+        self::hero($im, $hero, 0.0);
+        imagedestroy($hero['img']);
+        ob_start();
+        imagejpeg($im, null, 90);
+        imagedestroy($im);
+        return (string) ob_get_clean();
+    }
+
+    /**
+     * Looping MP4 (Telegram shows it as a GIF): the orb / avatar floats, sparkles twinkle and a glass shine
+     * sweeps over the card. The static layer is drawn once, each frame only re-composites the hero, so
+     * 48 frames take ~1 s plus encoding. Called from a background job, never on the chat path.
+     */
+    public static function animate(array $c, string $out): bool
+    {
+        $ff = \Relay\AI\Voice::ffmpeg();
+        if ($ff === null) {
+            return false;
+        }
+        [$base, $hero] = self::compose($c);
+        $dir = sys_get_temp_dir() . '/relay-anim-' . bin2hex(random_bytes(4));
+        @mkdir($dir, 0700, true);
+        $n = 48;
+        for ($i = 0; $i < $n; $i++) {
+            $f = imagecreatetruecolor(self::W, self::H);
+            imagecopy($f, $base, 0, 0, 0, 0, self::W, self::H);
+            imagealphablending($f, true);
+            self::hero($f, $hero, $i / $n);
+            imagejpeg($f, sprintf('%s/%03d.jpg', $dir, $i), 88);
+            imagedestroy($f);
+        }
+        imagedestroy($base);
+        imagedestroy($hero['img']);
+        $cmd = escapeshellarg($ff) . ' -y -loglevel error -framerate 24 -i ' . escapeshellarg($dir . '/%03d.jpg')
+            . ' -vf scale=960:480 -c:v libx264 -preset veryfast -crf 25 -pix_fmt yuv420p -movflags +faststart -an ' . escapeshellarg($out . '.part.mp4') . ' 2>&1';
+        exec($cmd, $log, $rc);
+        array_map('unlink', glob($dir . '/*.jpg') ?: []);
+        @rmdir($dir);
+        return $rc === 0 && is_file($out . '.part.mp4') && rename($out . '.part.mp4', $out);
+    }
+
+    /** Static layer (background, texts) and the hero sprite drawn per frame. */
+    private static function compose(array $c): array
+    {
         $tone = isset(self::TONES[$c['tone'] ?? '']) ? $c['tone'] : 'violet';
         [$a, $b, $deep] = self::TONES[$tone];
         $im = self::background($tone);
@@ -44,14 +89,13 @@ final class Card
         // right side: avatar (agent cards) or a glossy orb
         if (!empty($c['avatar'])) {
             $ava = Avatar::png((string) $c['avatar'], 300);
-            self::shadow($im, 1000, 470, 170, 26);
-            self::roundedImage($im, $ava, 850, 150, 300, 80);
+            $sprite = self::transparent(300, 300);
+            self::roundedImage($sprite, $ava, 0, 0, 300, 80);
             imagedestroy($ava);
+            $hero = ['img' => $sprite, 'x' => 850, 'y' => 150, 'size' => 300, 'shadow' => [1000, 470, 170, 26], 'b' => $b];
         } else {
-            self::shadow($im, 1000, 520, 190, 30);
             $orb = self::orb(380, $a, $b, $deep, (int) (hexdec(substr(md5($c['title']), 0, 2)) % 3));
-            imagecopy($im, $orb, 810, 120, 0, 0, 380, 380);
-            imagedestroy($orb);
+            $hero = ['img' => $orb, 'x' => 810, 'y' => 120, 'size' => 380, 'shadow' => [1000, 520, 190, 30], 'b' => $b];
         }
 
         $white = self::rgba([255, 255, 255]);
@@ -112,11 +156,37 @@ final class Card
                 $cx += $w + 12;
             }
         }
+        return [$im, $hero];
+    }
 
-        ob_start();
-        imagejpeg($im, null, 90);
-        imagedestroy($im);
-        return (string) ob_get_clean();
+    /** Draws the hero at loop phase $t (0..1). $t = 0 is the resting pose used for the static card. */
+    private static function hero(\GdImage $im, array $h, float $t): void
+    {
+        $w = sin($t * 2 * M_PI);
+        $dy = (int) round(-12 * $w);
+        [$sx, $sy, $rx, $ry] = $h['shadow'];
+        self::shadow($im, $sx, $sy, (int) ($rx * (1 - .07 * $w)), (int) ($ry * (1 - .1 * $w)));
+        imagecopy($im, $h['img'], $h['x'], $h['y'] + $dy, 0, 0, $h['size'], $h['size']);
+        if ($t === 0.0) {
+            return;
+        }
+        // sparkles around the hero
+        foreach ([[770, 170, 0.0, 16], [1210, 230, .33, 12], [1150, 520, .66, 14], [800, 470, .5, 10]] as [$px, $py, $ph, $r]) {
+            $k = max(0.0, sin(($t + $ph) * 2 * M_PI));
+            if ($k < .05) {
+                continue;
+            }
+            $col = self::rgba([255, 255, 255], (int) (127 - 110 * $k));
+            $rr = (int) ($r * (.5 + .5 * $k));
+            imagefilledpolygon($im, [$px, $py - $rr, $px + (int) ($rr * .22), $py, $px, $py + $rr, $px - (int) ($rr * .22), $py], $col);
+            imagefilledpolygon($im, [$px - $rr, $py, $px, $py - (int) ($rr * .22), $px + $rr, $py, $px, $py + (int) ($rr * .22)], $col);
+        }
+        // glass shine sweeping left → right during the first half of the loop
+        if ($t < .5) {
+            $x = (int) (-300 + ($t / .5) * (self::W + 600));
+            imagefilledpolygon($im, [$x, 0, $x + 90, 0, $x - 230, self::H, $x - 320, self::H], self::rgba([255, 255, 255], 118));
+            imagefilledpolygon($im, [$x + 110, 0, $x + 130, 0, $x - 190, self::H, $x - 210, self::H], self::rgba([255, 255, 255], 114));
+        }
     }
 
     // ── background ──────────────────────────────────────────────────────

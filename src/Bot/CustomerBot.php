@@ -156,7 +156,8 @@ final class CustomerBot
     {
         $ticket = Tickets::find($ticketId);
         if ($ticket && (int) $ticket['contact_id'] === (int) $contact['id'] && Tickets::rate($ticket, $score)) {
-            self::say($contact, Texts::get('rated', [], $contact['lang']));
+            $fx = $contact['channel'] === 'telegram' ? ['telegram' => Telegram::effect($score >= 4 ? 'heart' : 'like', $contact['external_id'])] : [];
+            self::say($contact, Texts::get('rated', [], $contact['lang']), $fx);
         }
     }
 

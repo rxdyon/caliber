@@ -35,6 +35,7 @@ $crew = [['Алина', 'a7'], ['Марк', 'k2'], ['Соня', 'q9'], ['Иль�
       <a href="#features">Возможности</a>
       <a href="#team">Команда</a>
       <a href="#faq">Вопросы</a>
+      <a href="<?= e(url('status')) ?>" class="nav__status"><i class="live-dot" aria-hidden="true"></i>Статус</a>
     </nav>
     <a class="btn btn--glass btn--sm" href="<?= e(url('me')) ?>" data-magnetic>Кабинет</a>
   </div>
@@ -199,6 +200,7 @@ $crew = [['Алина', 'a7'], ['Марк', 'k2'], ['Соня', 'q9'], ['Иль�
       <a href="<?= e($legal['offer']) ?>">Пользовательское соглашение</a>
       <a href="<?= e($legal['privacy']) ?>">Политика обработки ПД</a>
       <a href="<?= e($legal['consent']) ?>">Согласие на обработку ПД</a>
+      <a href="<?= e(url('status')) ?>">Статус систем</a>
     </nav>
     <p class="foot__req"><?= e($operator['name']) ?>, <?= e($operator['status']) ?> · ИНН <?= e($operator['inn']) ?> · <a href="mailto:<?= e($operator['email']) ?>"><?= e($operator['email']) ?></a> · <a href="<?= e($operator['site']) ?>"><?= e(preg_replace('~^https?://~', '', $operator['site'])) ?></a></p>
   </div>

@@ -6,7 +6,7 @@ return [
         'key'   => 'change-me-to-64-random-hex-chars', // signs visitor cookies; `php -r "echo bin2hex(random_bytes(32));"`
     ],
     'debug'    => false,
-    'timezone' => 'Asia/Vladivostok',
+    'timezone' => 'Europe/Moscow',
     'db' => [
         'host' => '127.0.0.1',
         'port' => 3306,
@@ -18,7 +18,7 @@ return [
         'name'    => 'Relay',
         'partner' => 'Halcyon', // shown as "rxdyon × Halcyon"
     ],
-    'support' => ['hours' => 'Ежедневно 10:00–22:00 (Владивосток)'],
+    'support' => ['hours' => 'Ежедневно 10:00–22:00 (МСК)'],
     'telegram' => [
         'token'      => '',  // from @BotFather; the panel sets the webhook for you
         'staff_chat' => '',  // filled by /bind in the staff group

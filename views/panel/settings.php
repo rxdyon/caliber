@@ -9,7 +9,7 @@ $stateLabel = ['ok' => 'работает', 'warn' => 'внимание', 'fail' 
 ?>
 <header class="head">
   <h1>Настройки</h1>
-  <nav class="tabs-mini"><a href="#health">Диагностика</a><a href="#tg">Telegram</a><a href="#vk">VK</a><a href="#ai">ИИ</a><a href="#voice">Голос</a><a href="#legal">Документы</a></nav>
+  <nav class="tabs-mini"><a href="#health">Диагностика</a><a href="#tg">Telegram</a><a href="#desk">Чаты</a><a href="#vk">VK</a><a href="#ai">ИИ</a><a href="#voice">Голос</a><a href="#legal">Документы</a></nav>
 </header>
 
 <section class="panel health" id="health">
@@ -37,7 +37,7 @@ $stateLabel = ['ok' => 'работает', 'warn' => 'внимание', 'fail' 
       <label>Название продукта<input name="brand_name" value="<?= $v('brand.name') ?>" placeholder="Relay"></label>
       <label>Партнёр в «rxdyon ×»<input name="brand_partner" value="<?= $v('brand.partner') ?>" placeholder="Halcyon"></label>
     </div>
-    <label>Часы работы поддержки (видят клиенты)<input name="support_hours" value="<?= $v('support.hours') ?>" placeholder="Ежедневно 10:00–22:00 (Владивосток)"></label>
+    <label>Часы работы поддержки (видят клиенты)<input name="support_hours" value="<?= $v('support.hours') ?>" placeholder="Ежедневно 10:00–22:00 (МСК)"></label>
     <div class="cols">
       <label>Напомнить в группе, если нет ответа, минут<input name="sla_minutes" value="<?= $v('sla.minutes') ?>" inputmode="numeric" placeholder="15"></label>
       <label>Автозакрытие без ответа клиента, часов<input name="sla_autoclose_hours" value="<?= $v('sla.autoclose_hours') ?>" inputmode="numeric" placeholder="72"></label>
@@ -60,6 +60,22 @@ $stateLabel = ['ok' => 'работает', 'warn' => 'внимание', 'fail' 
     </details>
     <p class="small muted">Группа должна быть с темами (Topics), бот — администратор с правом «Управление темами». Каждый тикет станет отдельной темой; там же работает системный менеджер: <code>@бот сводка</code>, <code>/ask очередь</code>, <code>!</code> — шаблоны.</p>
     <?php if (!empty($values['telegram.token'])): ?><button class="btn btn--ghost btn--sm" formaction="<?= e(url('panel/settings/telegram')) ?>">Проверить и переподключить</button><?php endif; ?>
+  </section>
+
+  <section class="panel stack" id="desk">
+    <h2>Чаты команды</h2>
+    <div class="cols cols--3">
+      <label>Служебные ответы бота удалять через, сек<input name="desk_ephemeral" value="<?= $v('desk.ephemeral') ?>" inputmode="numeric" placeholder="90 (0 — не удалять)"></label>
+      <label>Убирать закрытые тикеты через, часов<input name="desk_autoclean_hours" value="<?= $v('desk.autoclean_hours') ?>" inputmode="numeric" placeholder="0 — вручную"></label>
+      <label>Токен для /metrics (Prometheus)<input type="password" name="metrics_token" placeholder="<?= e($secret('metrics.token')) ?>"></label>
+    </div>
+    <div class="cols cols--3">
+      <label class="check"><input type="checkbox" name="ai_triage" <?= $values['ai.triage'] ? 'checked' : '' ?>> ИИ-разбор новых тикетов: суть, настроение, теги</label>
+      <label class="check"><input type="checkbox" name="telegram_effects" <?= $values['telegram.effects'] ? 'checked' : '' ?>> Анимированные эффекты сообщений в Telegram</label>
+      <label class="check"><input type="checkbox" name="cards_animated" <?= $values['cards.animated'] ? 'checked' : '' ?>> Живые карточки (анимация вместо картинки)</label>
+    </div>
+    <p class="small muted">Команды в группе Telegram и беседе ВК: <code>/clean</code> — убрать служебное здесь (в теме закрытого тикета — всю тему), <code>/clean all</code> — всё по тикету, <code>/clean 30</code> — последние 30, <code>/cleanall 3d</code> — закрытые старше 3 дней и весь шум. В ВК: <code>/t ID</code> или кнопка «Вести здесь» — писать в тикет без ответов на карточку, <code>/next</code> — взять следующий.</p>
+    <div class="row-gap"><button class="btn btn--ghost btn--sm" formaction="<?= e(url('panel/settings/clean')) ?>" data-confirm="Удалить из чатов команды закрытые тикеты и служебные сообщения? История остаётся в панели.">🧹 Очистить чаты сейчас</button></div>
   </section>
 
   <section class="panel stack" id="ai">
@@ -110,14 +126,22 @@ $stateLabel = ['ok' => 'работает', 'warn' => 'внимание', 'fail' 
 
   <section class="panel stack" id="voice">
     <h2>Голос</h2>
-    <label class="check"><input type="checkbox" name="voice_enabled" <?= $values['voice.enabled'] ? 'checked' : '' ?>> Озвучивать ответы ИИ (Gemini TTS)</label>
+    <label class="check"><input type="checkbox" name="voice_enabled" <?= $values['voice.enabled'] ? 'checked' : '' ?>> Озвучивать ответы ИИ и готовые ответы сценария</label>
     <label class="check"><input type="checkbox" name="voice_auto" <?= $values['voice.auto'] ? 'checked' : '' ?>> Присылать голосовое автоматически, если клиент сам пишет голосовыми</label>
     <div class="cols">
       <label>Голос<select name="voice_name"><?php foreach (['Kore' => 'Kore — спокойный, уверенный', 'Aoede' => 'Aoede — лёгкий', 'Leda' => 'Leda — молодой', 'Charon' => 'Charon — низкий', 'Puck' => 'Puck — бодрый'] as $k => $l): ?><option value="<?= $k ?>" <?= ($values['voice.name'] ?: 'Kore') === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></label>
       <label>Манера речи<input name="voice_style" value="<?= $v('voice.style') ?>" placeholder="Говори тепло, спокойно и чуть быстрее обычного"></label>
     </div>
+    <div class="cols">
+      <label>Движок<select name="voice_engine"><option value="">Авто: Kore-клон → SpeechKit → Gemini</option><?php foreach (\Relay\AI\Voice::ENGINES as $k => $l): ?><option value="<?= $k ?>" <?= $values['voice.engine'] === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></label>
+      <label>Ключ Яндекс SpeechKit <?= $values['voice.yandex_key'] ? '<span class="ok">✓ задан</span>' : '' ?><input name="voice_yandex_key" type="password" autocomplete="off" placeholder="<?= $values['voice.yandex_key'] ? 'оставьте пустым, чтобы не менять' : 'AQVN…' ?>"></label>
+    </div>
+    <div class="cols">
+      <label>Голос SpeechKit<select name="voice_yandex_voice"><?php foreach (['masha' => 'Маша', 'alena' => 'Алёна', 'jane' => 'Джейн', 'marina' => 'Марина', 'dasha' => 'Даша', 'filipp' => 'Филипп'] as $k => $l): ?><option value="<?= $k ?>" <?= ($values['voice.yandex_voice'] ?: 'masha') === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></label>
+      <label>Сервис клона тембра<input name="voice_clone_url" value="<?= $v('voice.clone_url') ?>" placeholder="http://127.0.0.1:8790"></label>
+    </div>
     <div class="row-gap"><button type="button" class="btn btn--ghost btn--sm" data-voice-test="<?= e(url('panel/settings/voice-test')) ?>">▶ Прослушать</button><audio data-voice-out controls hidden></audio><output class="small muted" data-voice-msg></output></div>
-    <p class="small muted">Синтез идёт в фоне и не задерживает текстовый ответ — клиент сначала получает текст, затем голосовое.</p>
+    <p class="small muted">Синтез идёт в фоне и не задерживает текстовый ответ: сначала приходит текст, потом голосовое. Готовые ответы сценария озвучиваются заранее и уходят мгновенно; упавший движок пропускается на 15 минут.</p>
   </section>
 
   <section class="panel stack" id="legal">

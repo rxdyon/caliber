@@ -265,6 +265,8 @@ final class StaffDesk
     public static function link(int $chat, int $messageId, int $ticketId): void
     {
         DB::q('INSERT IGNORE INTO staff_links (chat_id, message_id, ticket_id) VALUES (?, ?, ?)', [$chat, $messageId, $ticketId]);
+        $thread = $chat < 0 ? DB::val('SELECT staff_topic_id FROM tickets WHERE id = ?', [$ticketId]) : null;
+        Cleanup::track($chat, $messageId, $ticketId, Cleanup::TICKET, $thread ? (int) $thread : null);
     }
 
     /** Which ticket does a staff-chat message belong to (by topic or by the replied message)? */
